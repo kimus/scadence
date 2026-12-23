@@ -7,6 +7,13 @@ use super::*;
 
 const BAND: f32 = 7.;
 
+pub(super) fn quantize(value: f64, step: f64) -> f64 {
+    // Decimal grid units keep common values like 0.6 readable in source.
+    let scale = 10_f64.powf((-step.log10()).ceil().max(0.));
+    let value = (value / step).round() * (step * scale).round() / scale;
+    if value == 0. { 0. } else { value }
+}
+
 fn sites(outline: &SketchOutline) -> impl Iterator<Item = (&SnapSite, [f64; 3])> {
     let [x, y, z] = outline.origin;
     outline
@@ -20,8 +27,10 @@ pub(super) fn pick(
     outline: &SketchOutline,
     projection: Projection,
     point: [f32; 2],
+    eligible: impl Fn([f64; 2]) -> bool,
 ) -> Option<(&SnapSite, [f64; 3])> {
     sites(outline)
+        .filter(|(site, _)| eligible(site.point))
         .filter_map(|(site, world)| {
             projection.segment([world; 2])?;
             let [x, y] = projection.screen(world);

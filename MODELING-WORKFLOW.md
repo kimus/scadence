@@ -12,7 +12,7 @@ This guide describes the intended interaction, not the current implementation or
 
 ## Drawing tools
 
-Start with **Line**, **Rectangle**, and **Slot**. **L** arms Line; **R** arms Rectangle. Sketch shortcuts apply over the viewport, not while typing in Code or a field. Show the keycap beside each available tool’s name. Tools that are not implemented do not appear in the toolbar.
+Start with **Line**, **Rectangle**, and **Slot**. **L** arms Line; **R** arms Rectangle. Line commits each segment independently and starts the next at its linked endpoint. Escape ends the chain without removing committed segments; Line stays armed to start another chain. Sketch shortcuts apply over the viewport, not while typing in Code or a field. Show the keycap beside each available tool’s name. Tools that are not implemented do not appear in the toolbar.
 
 The active tool button has a **white background and dark icon**; inactive buttons stay dark, with a subtler hover highlight. A tool with modes has a small chevron and a dimmed current-mode label below its name. Update the label immediately whether the mode is chosen from the submenu or with a shortcut. Floating submenus dismiss on outside click.
 
@@ -60,6 +60,5 @@ Hover picks the enclosed region under the pointer, not every drawing that contri
 ## Decisions to settle before implementation
 
 - **Face references:** Scadence currently supports XY and offset XY sketches. World XZ/YZ planes need language support. Named box faces already have stable references; other planar patches are currently viewport selections only. Decide whether an attached sketch follows a moved face or stays at its original world position. Recommended: follow the named face and report a missing reference rather than silently reattaching. Keep arbitrary persistent face attachment separate until it has stable references.
-- **Repeated drawing:** Recommended: keep the current tool armed after commit for the next drawing. Decide whether Line starts a fresh two-click segment each time or chains from the previous endpoint; separate segments are the smaller first step.
 
 Defer Units & Grid controls, arbitrary planes and face references, and a general constraint solver. Capture implementation in smaller changes once the remaining behavior is settled.

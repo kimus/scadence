@@ -81,8 +81,14 @@ Choose **Sketch** and confirm **XY** if prompted. To edit an existing sketch,
 select it in Items before choosing Sketch. Press **L** for Line or **R** for
 Center Rectangle with the viewport focused. Pick the rectangle center, then
 click a corner or use **Tab** to enter width and height and **Return** to commit.
-Tools stay armed for another drawing. **Escape** cancels a draft first, then
-exits sketching. After exiting, select a filled region and choose **Extrude**.
+Line continues from the last endpoint with each click. Press **Escape** to end
+the chain without removing any segment; Line stays armed so you can start a
+separate chain. Hold **Shift** after the first point to
+keep a Line horizontal or vertical, or to make a Center Rectangle square.
+**Grid** is on by default and shows the spacing of the minor grid lines as
+you zoom. It snaps pointer placement, not typed dimensions, and is separate
+from the geometry magnet. **Escape** cancels a draft first, then exits
+sketching. After exiting, select a filled region and choose **Extrude**.
 
 Open or close the left **Items** drawer from the viewport toolbar. Its
 **Sketches** and **Bodies** groups support right-click actions: Show/Hide,
@@ -140,20 +146,24 @@ when you exit sketching.
 When drawing a **Line**, hover a marker to see its type, then click to snap.
 Linked points follow their source geometry; a crossing marked **Intersection
 (fixed)** is stored as a coordinate because its edge pair crosses more than
-once. Turn Snap off for free placement without changing any existing links.
+once. Turn off both the magnet and Grid for free placement without changing
+any existing links.
 
 Click a visible enclosed sketch region to select it in the viewport.
 Unselected sketch regions are blue with dark-blue borders. Hover and selection
 use orange.
 **Shift-click** adds or removes regions. To extrude the selected regions of one
-sketch, choose **Extrude**, then drag the arrow or type the distance in millimeters.
+sketch, choose **Extrude**, then drag the arrow, use the distance field’s **−/+**
+buttons, or type the distance in millimeters. The arrow and step buttons use
+the zoom-dependent grid step when Grid Snap is on; typed distances stay exact.
 **Select Faces** in the action rail remains available when you need to pick
 from a particular sketch.
-Press Enter or **Apply** to commit; Escape cancels the draft.
+Press **Enter**, **Tab**, or click outside the extrusion controls to commit.
+Press **Escape** to cancel. The drag arrow and solid result options remain
+part of the draft, so interacting with them does not commit it.
 
 **Solids → Box** waits for a click to place its base corner on the selected
-sketch's plane (world XY when no sketch is selected). **Line** in Sketch mode
-waits for two points, with snapping and a preview. Picking a point doesn't
+sketch's plane (world XY when no sketch is selected). Picking a point doesn't
 rotate the view, and canceling a draft leaves the source unchanged.
 
 Extrude selections follow sketch dimensions. If a boundary is removed, History
@@ -161,6 +171,8 @@ offers **Reselect Face** on the affected Extrude; the sketch and independent
 bodies stay editable.
 
 Right-drag in the viewport to pan without rotating or selecting anything.
+Double-click the view cube to restore the default orientation without changing
+zoom or pan.
 The world axes extend from the origin in the positive directions, and the
 perspective grid fades toward the horizon. The selection count appears at
 the bottom center of the viewport.
@@ -197,10 +209,14 @@ face, or double-click to select its whole body. Cyan marks both hover and select
 **Shift-double-click** adds the body to the current selection. These gestures
 only change selection, not the model.
 
-Select one full box face and choose **Extrude** to push it outward. **Add to
-Body** is the default and keeps the original item ID. Choose **New Body** in
-the draft to keep the extension separate. The saved face reference follows
-box dimension changes. Sketch extrusion still defaults to a new body.
+Select any full face of a rectangular solid (created by Box or by extruding
+a rectangle), or a connected top or bottom cap of another sketch extrusion.
+**Extrude** pulls it outward with a positive distance or pushes it inward
+with a negative distance. A push resizes the selected body, keeps its item ID,
+and must leave some thickness. An outward pull can also create a **New Body**.
+On an unsupported face, Extrude shows a hint without changing the model.
+The saved face follows changes to the box or sketch profile. Sketch-region
+extrusion still uses a positive distance and defaults to a new body.
 
 `view({ items: { body_1: { name: "Plate", visible: false } } });` stores names
 and visibility by item ID, independently of History and geometry. An item is

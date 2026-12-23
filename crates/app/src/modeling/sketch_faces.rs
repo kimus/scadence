@@ -220,27 +220,30 @@ pub(super) fn add_drawing(
     id: Option<&str>,
     prefix: &str,
     drawing: &str,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let source = &tab.document.edit.text;
     let model = model::read(source).ok()?;
     if let Some(sketch) = id.and_then(|id| model.sketch(id)) {
         let id = sketch.item.id.clone();
-        let key = (1..)
-            .map(|n| format!("{prefix}_{n}"))
-            .find(|key| !sketch.keys.contains(key) && !source.contains(&format!("\\\"{key}.")))?;
+        let key = (1..).map(|n| format!("{prefix}_{n}")).find(|key| {
+            !sketch.keys.contains(key)
+                && !source.contains(&format!("\"{key}."))
+                && !source.contains(&format!("'{key}."))
+        })?;
         let extra = format!(", {key}: {drawing}");
         let (range, replacement) = keyed_edit(sketch, source, Some(&extra))?;
         let edit = &mut tab.document.edit;
         edit.set_selection(range.start, range.end);
         edit.insert_user(&replacement);
-        Some(id)
+        Some((id, key))
     } else {
         let [id, _] = model.next_output_bindings(["sketch", "sketch"]);
+        let key = format!("{prefix}_1");
         append(
             tab,
-            &format!("\nconst {id} = sketch({{ drawings: {{ {prefix}_1: {drawing} }} }});\n"),
+            &format!("\nconst {id} = sketch({{ drawings: {{ {key}: {drawing} }} }});\n"),
         );
-        Some(id)
+        Some((id, key))
     }
 }
 

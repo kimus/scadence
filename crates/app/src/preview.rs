@@ -64,11 +64,19 @@ pub fn face_xy(tab: &mut crate::tabs::Tab, existing: bool, origin: [f64; 3]) {
         camera.yaw = 0.;
         camera.pitch = -std::f32::consts::FRAC_PI_2;
     }
-    camera.field_of_view = 0.;
+    camera.appearance_open = false;
     let frame = camera.framing.get_or_insert(Framing::SKETCH);
     if !existing {
         frame.center = origin;
         camera.pan = [0.; 3];
+    }
+}
+
+fn projection_angle(tab: &crate::tabs::Tab) -> f32 {
+    if crate::modeling::workspace::editing(tab) {
+        0.
+    } else {
+        tab.camera.field_of_view
     }
 }
 
@@ -121,7 +129,7 @@ impl Projection {
             *center += offset;
         }
         Self::new(frame, camera.yaw, camera.pitch, camera.zoom, size)
-            .with_angle(camera.field_of_view, camera.zoom)
+            .with_angle(projection_angle(tab), camera.zoom)
     }
 
     fn pan_delta(self, [dx, dy]: [f32; 2]) -> [f64; 3] {
@@ -335,7 +343,6 @@ impl Compositor<State> for Preview {
             zoom,
             framing,
             pan,
-            field_of_view,
             ..
         } = tab.camera;
         let [_, _, width, height] = frame
@@ -466,7 +473,6 @@ impl Compositor<State> for Preview {
                 })
             })
             .collect::<Vec<_>>();
-        frame.prepare_ui();
         let radius = framing.radius;
         let origin = framing
             .center
@@ -475,9 +481,15 @@ impl Compositor<State> for Preview {
         let fit = [side / width.max(1.0), side / height.max(1.0)];
         let [x, y, z] = origin;
         let pan = pan.map(|offset| (offset / radius) as f32);
-        let step = grid_step(radius, zoom);
+        let step = minor_grid_step(radius, zoom) / radius;
+        let grid_offset = if crate::modeling::workspace::editing(tab) {
+            crate::modeling::workspace::origin(tab).map(|p| (p / radius) as f32)
+        } else {
+            [0.; 3]
+        };
         let axis_length = (3.4 / zoom).max(4.0);
-        let perspective = perspective_strength(field_of_view, zoom);
+        let perspective = perspective_strength(projection_angle(tab), zoom);
+        frame.prepare_ui();
         frame.queue.write_buffer(
             &scene.camera,
             0,
@@ -489,19 +501,28 @@ impl Compositor<State> for Preview {
                 x,
                 y,
                 z,
-                step,
+                step as f32,
                 fit[0],
                 fit[1],
                 axis_length,
                 depth_scale(
                     std::array::from_fn(|i| origin[i] - pan[i]),
-                    step,
+                    (step * 5.) as f32,
                     axis_length,
-                ),
+                )
+                .min(depth_scale(
+                    std::array::from_fn(|i| origin[i] + grid_offset[i] - pan[i]),
+                    (step * 5.) as f32,
+                    axis_length,
+                )),
                 pan[0],
                 pan[1],
                 pan[2],
                 perspective,
+                grid_offset[0],
+                grid_offset[1],
+                grid_offset[2],
+                0.,
             ]),
         );
         {
@@ -674,15 +695,23 @@ fn depth_scale([x, y, z]: [f32; 3], step: f32, axis_length: f32) -> f32 {
     0.48 / grid.max(axes).max(1.0)
 }
 
-fn grid_step(radius: f64, zoom: f32) -> f32 {
-    // Round world-space spacing upward to a 1/2/5 step, then normalize for the viewport.
+pub fn sketch_grid_step(tab: &crate::tabs::Tab) -> f64 {
+    let camera = &tab.camera;
+    minor_grid_step(
+        camera.framing.unwrap_or(Framing::SKETCH).radius,
+        camera.zoom,
+    )
+}
+
+fn minor_grid_step(radius: f64, zoom: f32) -> f64 {
+    // Pick a 1/2/5 major step and use its fifths for the visible minor grid.
     let desired = 0.15 * radius / f64::from(zoom);
     let decade = 10_f64.powf(desired.log10().floor());
     let factor = [1.0, 2.0, 5.0, 10.0]
         .into_iter()
         .find(|factor| decade * factor >= desired)
         .unwrap_or(10.0);
-    (decade * factor / radius) as f32
+    decade * factor / 5.
 }
 
 pub fn bounds(mesh: &Mesh) -> Framing {
@@ -945,7 +974,7 @@ impl Scene {
     fn new(device: &gpu::Device, size: [u32; 2]) -> Self {
         let camera = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("SCAD preview camera"),
-            size: 64,
+            size: 80,
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1305,8 +1334,8 @@ mod tests {
 
     #[test]
     fn grid_uses_finer_world_steps_as_the_camera_zooms_in() {
-        assert_eq!(grid_step(100.0, 0.5), 0.5);
-        assert_eq!(grid_step(100.0, 1.0), 0.2);
-        assert_eq!(grid_step(100.0, 2.0), 0.1);
+        assert_eq!(minor_grid_step(100.0, 0.5), 10.);
+        assert_eq!(minor_grid_step(100.0, 1.0), 4.);
+        assert_eq!(minor_grid_step(100.0, 2.0), 2.);
     }
 }

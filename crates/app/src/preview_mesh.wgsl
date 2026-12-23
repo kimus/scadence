@@ -3,6 +3,7 @@ struct Camera {
     origin_step: vec4<f32>,
     fit_extent: vec4<f32>,
     pan: vec4<f32>,
+    grid_offset: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -173,9 +174,10 @@ struct Guide {
     let lines = 2u * half_grid + 1u;
     let grid_vertices = 4u * lines;
     if i < grid_vertices {
-        let coarse = camera.origin_step.w;
-        let step = coarse / f32(subdivisions);
-        let base = round((camera.pan.xy - origin.xy) / coarse) * f32(subdivisions);
+        let grid_origin = origin + camera.grid_offset.xyz;
+        let step = camera.origin_step.w;
+        let coarse = step * f32(subdivisions);
+        let base = round((camera.pan.xy - grid_origin.xy) / coarse) * f32(subdivisions);
         let line = i / 2u;
         let half = f32(half_grid);
         let offset = f32(line % lines) - half;
@@ -186,8 +188,8 @@ struct Guide {
         let major = abs(index - f32(subdivisions) * round(index / f32(subdivisions))) < 0.1;
         let alpha = select(0.38, 0.72, major);
         let ink = vec3(0.20);
-        let xy = origin.xy + (base + delta) * step;
-        return Guide(project(vec3(xy, origin.z)), vec4(ink * alpha, alpha), select(1u, 2u, major));
+        let xy = grid_origin.xy + (base + delta) * step;
+        return Guide(project(vec3(xy, grid_origin.z)), vec4(ink * alpha, alpha), select(1u, 2u, major));
     }
     let axes = array(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
     let colors = array(vec3(0.95, 0.26, 0.24), vec3(0.32, 0.81, 0.36), vec3(0.36, 0.59, 1.0));

@@ -13,8 +13,14 @@ with tempfile.TemporaryDirectory() as directory:
     empty = tmp / "empty.scadence"
     start = [dict(t=.15, menu="file-new"), tap(.62, "model-sketch")]
     chooser = run(tmp, "choose", start, 1.0)
-    item(chooser, "sketch-plane-xy")
+    tile = item(chooser, "sketch-plane-xy")["rect"]
     assert item(chooser, "app-title")["text"] == "Scadence — Untitled.scadence"
+    outside = run(tmp, "outside-plane", start + [click(.98, (tile[0] + 3, tile[1] + 3))], 1.34)
+    assert absent(outside, "sketch-active-plane")
+    rotated = run(tmp, "orbit-plane", start + [event(.98, "drag", x=960, y=575, dx=30, dy=20, dur=.22)], 1.5)
+    assert item(rotated, "sketch-plane-xy")["rect"] != tile
+    clicked = run(tmp, "pick-plane", start + [tap(.98, "sketch-plane-xy")], 1.34)
+    assert item(clicked, "sketch-active-plane")["text"] == "New Sketch · XY"
     align = start + [key(.98, "Enter")]
     aligned = run(tmp, "aligned", align, 1.35)
     rect = item(aligned, "preview-surface")["rect"]
@@ -46,15 +52,22 @@ with tempfile.TemporaryDirectory() as directory:
     assert undone.read_text() == "// scadence-model:1\n"
 
     finished = run(tmp, "extrude", rectangle + [key(2.95, "Escape"), click(3.20, xy(4, 3)),
-                   tap(3.55, "model-extrude"), tap(3.95, "model-apply-extrude")], 4.65)
+                   tap(3.55, "model-extrude"), key(3.95, "Enter")], 4.65)
     assert item(finished, "model-item-body") and absent(finished, "model-snap-markers")
 
     lines = tmp / "lines.scadence"
-    run(tmp, "repeat-and-cancel", rectangle + [key(2.86, "l"), click(3.08, xy(-20, 1)),
-        click(3.30, xy(-23, 8)), click(3.72, xy(20, 1)), click(3.94, xy(23, 8)),
-        click(4.30, xy(25, 16)), key(4.51, "Escape"), key(4.75, "Escape")] + save(5.0, lines), 5.55)
+    chain = rectangle + [key(2.86, "l"), click(3.08, xy(-20, 2)), click(3.34, xy(-26, 10)),
+                         click(3.65, xy(-18, 14)), click(4.22, xy(-20, 2))]
+    finished_chain = chain + [key(4.53, "Escape"),
+        click(4.79, xy(20, 2)), click(5.07, xy(24, 8)), key(5.35, "Escape"), key(5.60, "Escape")]
+    chained = run(tmp, "select-line-chain", finished_chain + [click(5.85, xy(-21, 9))], 6.18)
+    assert item(chained, "model-solid-selection")["text"] == "1 sketch region"
+    run(tmp, "save-line-chain", finished_chain + save(5.9, lines), 6.5)
     source = lines.read_text()
-    assert source.count(" = sketch(") == 1 and source.count(": line(") == 2, source
+    assert source.count(" = sketch(") == 1 and source.count(": line(") == 4, source
+    assert 'line_2: line({ from: { edge: "line_1.line", t: 1 }' in source, source
+    assert 'line_3: line({ from: { edge: "line_2.line", t: 1 }, to: { edge: "line_1.line", t: 0 }' in source, source
+    assert 'line_4: line({ from: [20,2], to: [24,8]' in source, source
 
     offset = tmp / "offset.scadence"
     offset.write_text('''// scadence-model:1
@@ -75,4 +88,4 @@ const profile = sketch({ plane: plane({ origin: [14, 8, 7], directions: XY_DIREC
     code = offset.read_text()
     assert code.count(" = sketch(") == 1 and "from: [0,0], to: [12,0]" in code, code
 
-print("Sketch workspace: XY choice, exact centered rectangle, origin snap, Undo, Extrude, repeated Line, Escape, offset edit")
+print("Sketch workspace: XY choice, exact centered rectangle, origin snap, Undo, Extrude, connected Line chains, Escape, offset edit")

@@ -41,7 +41,7 @@ pub struct Patch {
 pub struct NamedFace {
     pub face: BoxFace,
     pub center: Point,
-    pub corners: [Point; 4],
+    pub thickness: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -487,6 +487,20 @@ impl Geometry {
 
     /// Call only for a body whose source describes an axis-aligned box.
     pub fn named_box_face(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, false)
+    }
+
+    pub fn is_box(&self) -> bool {
+        self.patches.len() == BoxFace::ALL.len()
+            && (0..self.patches.len()).all(|i| self.named_box_face(i).is_some())
+    }
+
+    /// The chosen patch must be the whole cap, not one island of a disconnected extrusion.
+    pub fn named_extrusion_cap(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, true)
+    }
+
+    fn named_face(&self, index: usize, cap: bool) -> Option<NamedFace> {
         let patch = self.patches.get(index).filter(|p| p.selectable)?;
         let triangles =
             &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
@@ -494,6 +508,19 @@ impl Geometry {
         let face = BoxFace::ALL
             .into_iter()
             .find(|f| dot(normal, f.normal().map(f64::from)) > 1. - 1e-8)?;
+        if cap
+            && (!matches!(face, BoxFace::Top | BoxFace::Bottom)
+                || self.patches.iter().enumerate().any(|(i, patch)| {
+                    i != index
+                        && patch.vertices.start < patch.vertices.end
+                        && dot(
+                            normal,
+                            self.triangles[self.order[patch.vertices.start as usize / 3]].normal,
+                        ) > 1. - 1e-8
+                }))
+        {
+            return None;
+        }
         let (axis, sign) = face.orientation();
         let body = self.nodes.first()?.bounds;
         let plane = if sign > 0 {
@@ -532,25 +559,30 @@ impl Geometry {
                 dot(n, n).sqrt() * 0.5
             })
             .sum::<f64>();
-        if area <= 0. || (picked_area - area).abs() > area * 1e-5 {
+        if area <= 0. || (!cap && (picked_area - area).abs() > area * 1e-5) {
             return None;
         }
-        let corners = [[false, false], [true, false], [true, true], [false, true]].map(|[a, b]| {
-            let mut point = body.lo;
-            point[axis] = plane;
-            if a {
-                point[u] = body.hi[u];
+        let mut center = std::array::from_fn(|i| (body.lo[i] + body.hi[i]) * 0.5);
+        center[axis] = plane;
+        if cap {
+            let from = [center[0], center[1], center[2] + f64::from(sign)];
+            let ray = Ray {
+                origin: from,
+                direction: [0., 0., -f64::from(sign)],
+                minimum: 0.,
+            };
+            if !self
+                .hit(ray, f64::INFINITY)
+                .is_some_and(|hit| hit.patch == Some(index))
+            {
+                let [a, b, c] = self.triangles[triangles[0]].points;
+                center = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
             }
-            if b {
-                point[v] = body.hi[v];
-            }
-            point
-        });
-        let center = std::array::from_fn(|i| (corners[0][i] + corners[2][i]) * 0.5);
+        }
         Some(NamedFace {
             face,
             center,
-            corners,
+            thickness: body.hi[axis] - body.lo[axis],
         })
     }
 

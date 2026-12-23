@@ -86,11 +86,19 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
             step_issues: BTreeMap::new(),
         };
         let parameters = model.parameter_source(source);
+        let mut rectangular_sketches = BTreeMap::new();
         for sketch in &model.sketches {
             let evaluated = model::face::geometry(sketch, source, |fields| {
                 sketch_values(&parameters, fields, resolver, directory)
             })?;
             let [x, y, z] = evaluated.origin;
+            if let Some((true, path)) = sketch
+                .single_profile()
+                .and_then(|i| evaluated.outlines.get(i))
+                && let Some(bounds) = model::face::rectangle_bounds(path, [x, y])
+            {
+                rectangular_sketches.insert(sketch.item.id.as_str(), bounds);
+            }
             let mut outline = SketchOutline {
                 id: sketch.item.id.clone(),
                 origin: [x, y, z],
@@ -116,7 +124,21 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
             }
             solid.outline.push(outline);
         }
-        let mut profiles = BTreeMap::new();
+        let mut profiles = model::ResolvedProfiles::default();
+        let sketch_face_targets: BTreeSet<_> = model
+            .features
+            .iter()
+            .filter_map(|feature| match &feature.geometry {
+                model::Geometry::SolidExtrude {
+                    target,
+                    sketch_backed: true,
+                    ..
+                } => Some(target.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut disconnected = BTreeSet::new();
+        let mut rectangular_bodies = BTreeSet::new();
         for feature in &model.features {
             if model::inputs(feature).any(|binding| solid.step_issues.contains_key(binding)) {
                 solid.step_issues.insert(
@@ -128,41 +150,85 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
                 );
                 continue;
             }
-            if let model::Geometry::Extrude {
-                sketch,
-                face: Some((_, paths)),
+            if let model::Geometry::SolidExtrude {
+                target,
+                face,
+                sketch_backed: true,
                 ..
             } = &feature.geometry
             {
-                let outline = solid
-                    .outline
-                    .iter()
-                    .find(|outline| &outline.id == sketch)
-                    .expect("parsed sketch");
-                let resolved = outline
-                    .topology
-                    .as_ref()
-                    .ok_or_else(|| {
-                        outline
-                            .topology_error
-                            .clone()
-                            .unwrap_or_else(|| "No selectable faces".into())
-                    })
-                    .and_then(|topology| topology.resolve(paths));
-                match resolved {
-                    Ok(paths) => {
-                        profiles.insert(feature.binding.clone(), model::face::polygon(&paths));
+                let rectangular = rectangular_bodies.contains(target.as_str());
+                let error = if disconnected.contains(target.as_str()) {
+                    Some("Cap Extrude needs one connected sketch region")
+                } else if !rectangular
+                    && !matches!(face, model::BoxFace::Top | model::BoxFace::Bottom)
+                {
+                    Some("Side-face Extrude needs a rectangular sketch profile")
+                } else {
+                    None
+                };
+                if let Some(message) = error {
+                    solid.step_issues.insert(
+                        feature.binding.clone(),
+                        StepIssue {
+                            blocked: false,
+                            message: message.into(),
+                        },
+                    );
+                    continue;
+                }
+                if rectangular {
+                    rectangular_bodies.insert(feature.binding.as_str());
+                }
+            }
+            if let model::Geometry::Extrude { sketch, face, .. } = &feature.geometry {
+                let needed = sketch_face_targets.contains(feature.binding.as_str());
+                let rectangle = if let Some((_, paths)) = face {
+                    let outline = solid
+                        .outline
+                        .iter()
+                        .find(|outline| &outline.id == sketch)
+                        .expect("parsed sketch");
+                    let resolved = outline
+                        .topology
+                        .as_ref()
+                        .ok_or_else(|| {
+                            outline
+                                .topology_error
+                                .clone()
+                                .unwrap_or_else(|| "No selectable faces".into())
+                        })
+                        .and_then(|topology| topology.resolve(paths));
+                    let paths = match resolved {
+                        Ok(paths) => paths,
+                        Err(message) => {
+                            solid.step_issues.insert(
+                                feature.binding.clone(),
+                                StepIssue {
+                                    blocked: false,
+                                    message,
+                                },
+                            );
+                            continue;
+                        }
+                    };
+                    if needed && !model::face::one_connected_profile(&paths) {
+                        disconnected.insert(feature.binding.as_str());
                     }
-                    Err(message) => {
-                        solid.step_issues.insert(
-                            feature.binding.clone(),
-                            StepIssue {
-                                blocked: false,
-                                message,
-                            },
-                        );
-                        continue;
+                    profiles
+                        .polygons
+                        .insert(feature.binding.clone(), model::face::polygon(&paths));
+                    if let [path] = paths.as_slice() {
+                        model::face::rectangle_bounds(path, [outline.origin[0], outline.origin[1]])
+                    } else {
+                        None
                     }
+                } else {
+                    rectangular_sketches.get(sketch.as_str()).copied()
+                };
+                if needed && let Some(bounds) = rectangle {
+                    profiles.rectangles.insert(feature.binding.clone(), bounds);
+                    rectangular_bodies.insert(feature.binding.as_str());
                 }
             }
             if let model::Geometry::EdgeTreatment {

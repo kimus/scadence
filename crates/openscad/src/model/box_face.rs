@@ -96,8 +96,14 @@ pub(super) fn read_extrude(
     let (target, face) = read_ref(selection)?;
     let input = model
         .by_binding(target)
-        .filter(|feature| model.is_current(feature) && feature.has_box_faces())
-        .ok_or_else(|| format!("Extrude face target {target} must be a current box-shaped body"))?;
+        .filter(|feature| model.is_current(feature))
+        .ok_or_else(|| format!("Extrude face target {target} must be a current body"))?;
+    let sketch_backed = input.has_extrusion_caps();
+    if !input.has_box_faces() && !sketch_backed {
+        return Err(
+            "Extrude supports full box faces and top or bottom caps of sketch extrusions".into(),
+        );
+    }
     let mode = if let Some(result) = opts.get("result") {
         let options = result.options()?;
         match (options.len(), options.get("mode").map(|mode| mode.text())) {
@@ -130,6 +136,7 @@ pub(super) fn read_extrude(
         geometry: Geometry::SolidExtrude {
             target: target.into(),
             face,
+            sketch_backed,
             distance,
             mode,
         },
@@ -141,19 +148,14 @@ pub(super) struct Extents {
     pub at: [String; 3],
     pub size: [String; 3],
     // Extents are expressions; preserve ancestor validation when we lower a chain as one cube.
-    positive: Vec<String>,
+    checks: Vec<String>,
 }
 
 impl Extents {
     pub fn emit(&self) -> String {
-        let checks = self
-            .positive
-            .iter()
-            .map(|value| format!("(({value})>0 && (({value})-({value}))==0)"))
-            .collect::<Vec<_>>()
-            .join(" && ");
         format!(
-            "assert({checks}, \"Solid-face Extrude needs positive finite box dimensions and distances\") translate([{}]) cube([{}]);",
+            "assert({}, \"Face movement needs a nonzero distance and positive finite remaining dimensions\") translate([{}]) cube([{}]);",
+            self.checks.join(" && "),
             self.at.join(","),
             self.size.join(",")
         )
@@ -169,6 +171,15 @@ impl Extents {
 }
 
 pub(super) fn extents(model: &Model, source: &str, binding: &str) -> Option<Extents> {
+    resolved_extents(model, source, binding, None)
+}
+
+pub(super) fn resolved_extents(
+    model: &Model,
+    source: &str,
+    binding: &str,
+    rectangles: Option<&BTreeMap<String, [f64; 4]>>,
+) -> Option<Extents> {
     let mut feature = model.by_binding(binding)?;
     let mut steps = Vec::new();
     let mut extents = loop {
@@ -180,16 +191,29 @@ pub(super) fn extents(model: &Model, source: &str, binding: &str) -> Option<Exte
                         || ["0".into(), "0".into(), "0".into()],
                         |point| point.map(|span| source[span].trim().to_owned()),
                     ),
-                    positive: size.to_vec(),
+                    checks: size.iter().map(|size| positive_finite(size)).collect(),
                     size,
+                };
+            }
+            Geometry::Extrude {
+                sketch, distance, ..
+            } => {
+                let [x, y, w, h] = *rectangles?.get(&feature.binding)?;
+                let [_, _, z] = model.sketch(sketch)?.translation(source);
+                let height = source[distance.clone()].trim().to_owned();
+                break Extents {
+                    at: [x.to_string(), y.to_string(), z.to_owned()],
+                    checks: vec![positive_finite(&height)],
+                    size: [w.to_string(), h.to_string(), height],
                 };
             }
             Geometry::SolidExtrude {
                 target,
                 face,
+                sketch_backed,
                 distance,
                 mode,
-            } => {
+            } if !sketch_backed || rectangles.is_some() => {
                 steps.push((*face, &source[distance.clone()], *mode));
                 feature = model.by_binding(target)?;
             }
@@ -198,20 +222,96 @@ pub(super) fn extents(model: &Model, source: &str, binding: &str) -> Option<Exte
     };
     for (face, distance, mode) in steps.into_iter().rev() {
         let (axis, sign) = face.orientation();
-        let origin = &extents.at[axis];
-        let size = &extents.size[axis];
-        if sign < 0 {
-            extents.at[axis] = format!("({origin})-({distance})");
-        } else if mode == SolidExtrudeMode::New {
-            extents.at[axis] = format!("({origin})+({size})");
-        }
-        extents.size[axis] = match mode {
-            SolidExtrudeMode::Add => format!("({size})+({distance})"),
-            SolidExtrudeMode::New => distance.to_owned(),
-        };
-        extents.positive.push(distance.to_owned());
+        move_face(
+            &mut extents.at[axis],
+            &mut extents.size[axis],
+            &mut extents.checks,
+            sign,
+            distance,
+            mode,
+        );
     }
     Some(extents)
+}
+
+pub(super) fn emit_cap<'a>(
+    model: &'a Model,
+    source: &str,
+    mut feature: &'a Feature,
+    profiles: &ResolvedProfiles,
+) -> String {
+    let mut steps = Vec::new();
+    let (sketch, distance, linked) = loop {
+        match &feature.geometry {
+            Geometry::Extrude {
+                sketch,
+                distance,
+                face,
+            } => break (sketch, distance, face.is_some()),
+            Geometry::SolidExtrude {
+                target,
+                face,
+                sketch_backed: true,
+                distance,
+                mode,
+            } => {
+                if !matches!(face, BoxFace::Top | BoxFace::Bottom) {
+                    return "assert(false, \"Side-face Extrude needs a rectangular sketch profile\");".into();
+                }
+                steps.push((*face, source[distance.clone()].trim(), *mode));
+                feature = model.by_binding(target).expect("validated cap ancestor");
+            }
+            _ => unreachable!("a cap traces back to a sketch extrusion"),
+        }
+    };
+    let [x, y, z] = model.sketch(sketch).unwrap().translation(source);
+    let mut z = z.to_owned();
+    let base = source[distance.clone()].trim();
+    let mut height = base.to_owned();
+    let mut checks = vec![positive_finite(base)];
+    for (face, distance, mode) in steps.into_iter().rev() {
+        move_face(
+            &mut z,
+            &mut height,
+            &mut checks,
+            face.orientation().1,
+            distance,
+            mode,
+        );
+    }
+    let checks = checks.join(" && ");
+    let profile = model.profile_scad(sketch, &feature.binding, linked, profiles);
+    format!(
+        "assert({checks}, \"Cap movement needs a nonzero distance and positive finite remaining thickness\") translate([{x},{y},{z}]) linear_extrude(height = {height}) {{ {profile} }}"
+    )
+}
+
+fn positive_finite(value: &str) -> String {
+    format!("(({value})>0 && (({value})-({value}))==0)")
+}
+
+fn move_face(
+    origin: &mut String,
+    length: &mut String,
+    checks: &mut Vec<String>,
+    sign: i32,
+    distance: &str,
+    mode: SolidExtrudeMode,
+) {
+    if sign < 0 {
+        *origin = format!("({origin})-({distance})");
+    } else if mode == SolidExtrudeMode::New {
+        *origin = format!("({origin})+({length})");
+    }
+    *length = match mode {
+        SolidExtrudeMode::Add => {
+            checks.push(format!("(({distance})!=0)"));
+            format!("({length})+({distance})")
+        }
+        SolidExtrudeMode::New => distance.to_owned(),
+    };
+    // Validate this step even when a later pull could restore a collapsed dimension.
+    checks.push(positive_finite(length));
 }
 
 #[cfg(test)]
@@ -314,9 +414,180 @@ mod tests {
         assert_body(&split, "positive", ([0., 0., 14.], [30., 30., 20.]));
     }
 
+    fn profile_selection(source: &str, points: &[[f64; 2]]) -> String {
+        let preview = crate::render_model(source, None).result.unwrap();
+        let topology = preview.outline[0].topology.as_ref().unwrap();
+        let faces = points
+            .iter()
+            .map(|&point| topology.face_at(point).unwrap())
+            .collect();
+        face::selection_source("outline", &topology.boundary(&faces).unwrap())
+    }
+
+    #[test]
+    fn sketch_caps_follow_an_offset_linked_profile_with_a_hole() {
+        let sketch = r#"// scadence-model:1
+const width = 20;
+const height = 5;
+const outline = sketch({ plane: plane({ origin: [2, -3, 2], directions: XY_DIRECTIONS }), drawings: {
+    rim: rectangle({ at: [0,0], size: [width,12] }),
+    hole: rectangle({ at: [6,4], size: [4,4] })
+} });
+"#;
+        let selection = profile_selection(sketch, &[[2., 2.]]);
+        let code = format!(
+            r#"{sketch}const plate = extrude({selection}, {{ distance: height }});
+const tall = extrude(plate.face("top"), {{ distance: 4 }});
+const low = extrude(tall.face("bottom"), {{ distance: 2 }});
+const separate = extrude(low.face("bottom"), {{ distance: 3, result: {{ mode: "new" }} }});
+view({{ items: {{ plate: {{ name: "Plate", visible: false }} }} }});
+"#
+        );
+        let code = code
+            .replace("width = 20", "width = 24")
+            .replace("height = 5", "height = 8");
+        let rendered = crate::render_model(&code, None).result.unwrap();
+        assert!(rendered.step_issues.is_empty());
+        assert_body(&rendered, "plate", ([2., -3., 0.], [26., 9., 14.]));
+        assert_body(&rendered, "separate", ([2., -3., -3.], [26., 9., 0.]));
+        let model = read(&code).unwrap();
+        let plate = model.feature("plate").unwrap();
+        assert!(plate.has_extrusion_caps() && !plate.has_box_faces() && plate.body.hidden);
+        assert_eq!(plate.body.name, "Plate");
+        for (id, mesh) in &rendered.bodies {
+            let volume = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|i| mesh.positions[i as usize].map(f64::from));
+                    (a[0] * (b[1] * c[2] - b[2] * c[1])
+                        + a[1] * (b[2] * c[0] - b[0] * c[2])
+                        + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                        / 6.
+                })
+                .sum::<f64>()
+                .abs();
+            let height = if id == "plate" { 14. } else { 3. };
+            assert!(
+                (volume - (24. * 12. - 16.) * height).abs() < 1e-4,
+                "{id}: {volume}"
+            );
+        }
+        let side = code.replace("plate.face(\"top\")", "plate.face(\"right\")");
+        let rejected = crate::render_model(&side, None).result.unwrap();
+        assert_eq!(
+            rejected.step_issues["tall"].message,
+            "Side-face Extrude needs a rectangular sketch profile"
+        );
+    }
+
+    #[test]
+    fn rectangular_sketch_extrusions_match_boxes_on_all_six_faces() {
+        let sketch = r#"// scadence-model:1
+const width = 10;
+const outline = sketch({ drawings: { outer: rectangle({ at: [0,0], size: [width,10] }) } });
+"#;
+        let linked = profile_selection(sketch, &[[5., 5.]]);
+        let cube = "// scadence-model:1\nconst plate = box({ size: [10,10,10] });\n";
+        for face in BoxFace::ALL {
+            for mode in ["", ", result: { mode: \"new\" }"] {
+                let name = face.name();
+                let tail = format!(
+                    "const extension = extrude(plate.face(\"{name}\"), {{ distance: 4{mode} }});\n"
+                );
+                let expected = crate::render_model(&format!("{cube}{tail}"), None)
+                    .result
+                    .unwrap();
+                for selection in ["outline", linked.as_str()] {
+                    let source = format!(
+                        "{sketch}const plate = extrude({selection}, {{ distance: 10 }});\n{tail}"
+                    );
+                    let actual = crate::render_model(&source, None).result.unwrap();
+                    assert!(actual.step_issues.is_empty(), "{:?}", actual.step_issues);
+                    assert_eq!(actual.bodies.len(), expected.bodies.len());
+                    for (id, mesh) in &expected.bodies {
+                        assert_body(&actual, id, bounds(mesh));
+                    }
+                }
+            }
+        }
+
+        let edited = format!(
+            r#"{sketch}const plate = extrude({linked}, {{ distance: 10 }});
+const taller = extrude(plate.face("top"), {{ distance: 2 }});
+const wider = extrude(taller.face("left"), {{ distance: 3 }});
+const separate = extrude(wider.face("front"), {{ distance: 4, result: {{ mode: "new" }} }});
+"#
+        )
+        .replace("width = 10", "width = 12");
+        let rebuilt = crate::render_model(&edited, None).result.unwrap();
+        assert_body(&rebuilt, "plate", ([-3., 0., 0.], [12., 10., 12.]));
+        assert_body(&rebuilt, "separate", ([-3., -4., 0.], [12., 0., 12.]));
+    }
+
+    #[test]
+    fn refuses_ambiguous_disconnected_caps() {
+        let sketch = r#"// scadence-model:1
+const outline = sketch({ drawings: {
+    first: rectangle({ at: [0,0], size: [8,8] }),
+    second: rectangle({ at: [12,0], size: [8,8] })
+} });
+"#;
+        let selection = profile_selection(sketch, &[[2., 2.], [14., 2.]]);
+        let code = format!(
+            "{sketch}const base = extrude({selection}, {{ distance: 4 }});\nconst cap = extrude(base.face(\"top\"), {{ distance: 3 }});"
+        );
+        let solid = crate::render_model(&code, None).result.unwrap();
+        assert_eq!(
+            solid.step_issues["cap"].message,
+            "Cap Extrude needs one connected sketch region"
+        );
+    }
+
+    #[test]
+    fn pushing_a_box_face_inward_keeps_the_opposite_face_and_body_id() {
+        for face in BoxFace::ALL {
+            let code = format!(
+                "{INPUT}const pushed = extrude(plate.face({:?}), {{ distance: -2 }});",
+                face.name()
+            );
+            let rendered = crate::render_model(&code, None).result.unwrap();
+            let (axis, sign) = face.orientation();
+            let (mut lo, mut hi) = ([2., -3., 1.], [22., 7., 6.]);
+            if sign < 0 {
+                lo[axis] += 2.;
+            } else {
+                hi[axis] -= 2.;
+            }
+            assert_eq!(rendered.bodies.len(), 1);
+            assert_body(&rendered, "plate", (lo, hi));
+        }
+    }
+
+    #[test]
+    fn pushes_both_caps_of_a_rounded_sketch_extrusion_without_changing_its_footprint() {
+        let code = r#"// scadence-model:1
+const outline = rectangle({ at: [-5, 2], size: [10, 12], cornerRadius: 2 });
+const plate = extrude(outline, { distance: 10 });
+const low = extrude(plate.face("top"), { distance: -3 });
+const raised = extrude(low.face("bottom"), { distance: -2 });
+"#;
+        let rendered = crate::render_model(code, None).result.unwrap();
+        assert_body(&rendered, "plate", ([-5., 2., 2.], [5., 14., 7.]));
+        let negative_new_body =
+            code.replace("distance: -2", "distance: -2, result: { mode: \"new\" }");
+        assert!(
+            crate::render_model(&negative_new_body, None)
+                .result
+                .is_err()
+        );
+    }
+
     #[test]
     fn rejects_invalid_distances_modes_and_sources() {
-        for distance in ["-3", "0", "1/0"] {
+        for distance in ["-5", "-6", "0", "1/0"] {
             let code = format!(
                 "{INPUT}const tall = extrude(plate.face(\"top\"), {{ distance: {distance} }});\nconst end = extrude(tall.face(\"right\"), {{ distance: 2 }});"
             );
@@ -338,11 +609,11 @@ mod tests {
             ),
             (
                 "const x = extrude(plate.face(\"top\"), { distance: 4 });\nconst y = extrude(plate.face(\"right\"), { distance: 4 });",
-                "current box-shaped body",
+                "must be a current body",
             ),
             (
                 "const copies = pattern(plate, { type: \"linear\", x: { count: 2, spacing: 40 } });\nconst x = extrude(copies.face(\"top\"), { distance: 4 });",
-                "current box-shaped body",
+                "Extrude supports full box faces",
             ),
         ];
         for (code, message) in cases {

@@ -160,7 +160,19 @@ fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) ->
             .geometry
         {
             Geometry::Box { at, size } => break at.iter().flatten().chain(size).collect(),
-            Geometry::SolidExtrude { .. } => {
+            Geometry::SolidExtrude {
+                sketch_backed: true,
+                target: earlier,
+                distance,
+                ..
+            } => {
+                reach.push(format!("abs({})", &source[distance.clone()]));
+                target = earlier;
+            }
+            Geometry::SolidExtrude {
+                sketch_backed: false,
+                ..
+            } => {
                 let extents = box_face::extents(model, source, target).expect("validated box face");
                 reach.extend(
                     extents

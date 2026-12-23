@@ -29,6 +29,12 @@ with tempfile.TemporaryDirectory() as directory:
     model.write_text(source)
     start = open_model(model)
     opened = run(tmp, "default", start, 1.24)
+    orbit = [event(.86, "drag", x=1000, y=560, dx=90, dy=-20, dur=.23)]
+    turned = run(tmp, "cube-orbit", start + orbit, 1.25)
+    assert item(turned, "view-cube")["label"] != item(opened, "view-cube")["label"]
+    reset = run(tmp, "cube-reset", start + orbit + [
+        event(1.20, "double-click", key="view-cube")], 1.66)
+    assert item(reset, "view-cube")["label"] == item(opened, "view-cube")["label"]
     shown = run(tmp, "appearance", start + appearance(), 1.55)
     value = item(shown, "projection-value")
     assert value["text"] == "50°"
@@ -81,7 +87,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert absent(placed, "sketch-tool-hint")
     code = sketch.read_text()
     assert 'from: { edge: "outline.left", t: 0.5 }' in code, code
-    assert 'to: [25,16]' in code, code
+    assert 'to: [26,16]' in code, code
 
     # The square extends far beyond the small solid used for framing. At wide
     # zoom the previously near/clipped corner must be visible and pickable.

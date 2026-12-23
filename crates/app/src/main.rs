@@ -411,6 +411,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                             modeling::sketch_faces::clear_hover(tab);
                             modeling::placement::clear_hover(tab);
                             preview::pan(tab, drag);
+                            modeling::workspace::hover(tab, [drag.x, drag.y], [drag.w, drag.h]);
                             return;
                         }
                         if modeling::workspace::editing(tab) {
@@ -445,6 +446,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                         let camera = &mut tab.camera;
                         // Keep a finite scale for projection math without a practical zoom-out stop.
                         camera.zoom = (camera.zoom * (event.dy * 0.005).exp()).clamp(1e-6, 8.0);
+                        modeling::workspace::refresh_pointer(tab);
                         modeling::solid_selection::orbit(tab);
                         true
                     }),
@@ -461,7 +463,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
             )
             .children(modeling::extrude::overlay(tab, kit, size))
             .children(modeling::snapping::overlay(tab, kit, size))
-            .children(modeling::workspace::plane_picker(tab, kit))
+            .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))
             .children(modeling::workspace::dimensions(tab, kit, size))
             .children(modeling::selection_badge(tab, kit))
@@ -479,6 +481,9 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     if event.key == rune::Key::Escape {
+        if modeling::extrude::current(tab).is_some() {
+            return modeling::cancel_tools(tab);
+        }
         return std::mem::take(&mut tab.camera.appearance_open)
             || modeling::parameters::discard(tab)
             || modeling::workspace::escape(tab, tx)
@@ -499,22 +504,21 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if modeling::workspace::key(tab, event, tx) {
         return true;
     }
+    if matches!(event.key, rune::Key::Enter | rune::Key::Tab)
+        && !tx.key_repeat()
+        && modeling::extrude::current(tab).is_some()
+    {
+        if modeling::extrude::commit(tab) {
+            files::sync_title(state, tx);
+        }
+        return true;
+    }
     if event.key == rune::Key::Enter && !tx.key_repeat() {
         if modeling::workspace::enter_dimension(tab, tx) {
             files::sync_title(state, tx);
             return true;
         }
-        if modeling::edge_treatment::apply(state, tx) {
-            return true;
-        }
-        if let Some(tab) = state.tabs.active_mut()
-            && modeling::extrude::current(tab).is_some()
-        {
-            if modeling::extrude::commit(tab) {
-                files::sync_title(state, tx);
-            }
-            return true;
-        }
+        return modeling::edge_treatment::apply(state, tx);
     }
     false
 }
@@ -527,6 +531,11 @@ fn main() {
     spec.poll = Some(poll_render);
     spec.on_key = Some(tool_key);
     let app = rune::App::new(spec)
+        .on_modifiers(|s: &mut State, mods, _| {
+            if let Some(tab) = s.tabs.active_mut() {
+                modeling::workspace::modifiers(tab, mods.shift);
+            }
+        })
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
         .compositor(preview::Preview::default());
     files::menu()

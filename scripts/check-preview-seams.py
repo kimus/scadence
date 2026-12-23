@@ -126,22 +126,28 @@ with tempfile.TemporaryDirectory() as directory:
     assert max(contrast(lum, hidden_point)) < 8, "the lower seam bled through the slab"
 
     # Follow the same grid line from the foreground to the horizon.
-    image = snapshots / "grid-horizon.png"
     pitch = -.36
-    elements = run(tmp, "grid-horizon", [dict(t=.15, menu="file-new"), tap(.72, "model-items-close")]
-                   + camera(0, pitch, 1.), 1.83, str(image), orthographic=False)
-    rect = item(elements, "preview-surface")["rect"]
-    lum = pixels(tmp, image, viewport)
-    def grid_sample(x, y):
-        cx, cy = project(rect, (x, y, 0), (0, 0, 0), 50, pitch, 0, 1, 50)
-        line = max(lum(cx+dx, cy) for dx in (-.5, 0, .5))
-        background = lum(cx+3, cy)
-        return line-background, background
+    new = [dict(t=.15, menu="file-new"), tap(.45, "model-items-close")]
+    after_sketch = new + [tap(.72, "model-sketch"), event(.99, "key", name="Enter"),
+                          tap(1.24, "sketch-exit"),
+                          event(1.50, "drag", x=1030, y=596, dx=0, dy=(pitch+math.pi/2)*100, dur=.22)]
+    for name, steps in [("grid-horizon", new + camera(0, pitch, 1.)),
+                        ("grid-after-sketch", after_sketch)]:
+        image = snapshots / f"{name}.png"
+        elements = run(tmp, name, steps, 2.05, str(image), orthographic=False)
+        rect = item(elements, "preview-surface")["rect"]
+        lum = pixels(tmp, image, viewport)
 
-    near, middle, far = [grid_sample(20, y)[0] for y in (22.5, 122.5, 242.5)]
-    assert near > middle > far and near > 8 and far < 2, (near, middle, far)
-    fine, bg = grid_sample(22, 22.5)
-    assert abs(bg - 26) < 1 and 2 < fine < near, (fine, near, bg)
-    assert grid_sample(22, 122.5)[0] < middle
+        def grid_sample(x, y):
+            cx, cy = project(rect, (x, y, 0), (0, 0, 0), 50, pitch, 0, 1, 50)
+            line = max(lum(cx+dx, cy) for dx in (-.5, 0, .5))
+            background = lum(cx+3, cy)
+            return line-background, background
+
+        near, middle, far = [grid_sample(20, y)[0] for y in (22.5, 122.5, 242.5)]
+        assert near > middle > far and near > 8 and far < 2, (name, near, middle, far)
+        fine, bg = grid_sample(22, 22.5)
+        assert abs(bg - 26) < 1 and 2 < fine < near, (name, fine, near, bg)
+        assert grid_sample(22, 122.5)[0] < middle
 
 print("Preview: continuous seams, 4K zoom and Top-view proportions, occlusion, and grid fading toward the horizon")

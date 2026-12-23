@@ -3,11 +3,15 @@ use rune_kit_core::{IconButtonVariant, TextInput};
 
 use super::*;
 
+mod coordinates;
+
 #[derive(Default)]
 pub(super) enum Workspace {
     #[default]
     Modeling,
-    Planes,
+    Planes {
+        hovered: bool,
+    },
     Sketch(Box<Sketching>),
 }
 
@@ -17,6 +21,8 @@ pub(super) struct Sketching {
     tool: Option<Tool>,
     start: Option<Point>,
     hover: Option<Point>,
+    pointer: Option<([f32; 2], [f32; 2])>,
+    shift: bool,
     dimensions: [TextEdit; 2],
 }
 
@@ -27,6 +33,7 @@ enum Tool {
 }
 
 struct Point {
+    local: [f64; 2],
     world: [f64; 3],
     source: String,
     kind: Option<model::face::SnapKind>,
@@ -35,6 +42,7 @@ struct Point {
 impl Sketching {
     fn cancel_draft(&mut self) -> bool {
         self.hover = None;
+        self.pointer = None;
         self.dimensions = Default::default();
         self.start.take().is_some()
     }
@@ -42,7 +50,8 @@ impl Sketching {
     fn preview_dimensions(&self) -> [f64; 2] {
         match (&self.start, &self.hover) {
             (Some(start), Some(end)) => {
-                [0, 1].map(|i| round(2. * (end.world[i] - start.world[i]).abs()))
+                let [w, h] = [0, 1].map(|i| 2. * (end.local[i] - start.local[i]).abs());
+                if self.shift { [w.max(h); 2] } else { [w, h] }
             }
             _ => [0.; 2],
         }
@@ -101,7 +110,7 @@ pub(super) fn id(tab: &Tab) -> Option<&str> {
     current(tab)?.id.as_deref()
 }
 
-pub(super) fn origin(tab: &Tab) -> [f64; 3] {
+pub(crate) fn origin(tab: &Tab) -> [f64; 3] {
     id(tab)
         .and_then(|id| sketch_faces::outline(tab, id))
         .map_or_else(
@@ -123,6 +132,8 @@ fn begin(tab: &mut Tab, id: Option<String>, origin: [f64; 3], tx: &mut Tx) {
         tool: None,
         start: None,
         hover: None,
+        pointer: None,
+        shift: tx.mods().shift,
         dimensions: Default::default(),
     }));
     crate::preview::face_xy(tab, is_existing, origin);
@@ -154,7 +165,7 @@ pub(super) fn enter(tab: &mut Tab, tx: &mut Tx) {
     } else if crate::preview::faces_xy(tab) {
         begin(tab, None, [0.; 3], tx);
     } else {
-        tab.model_ui.workspace = Workspace::Planes;
+        tab.model_ui.workspace = Workspace::Planes { hovered: false };
         tx.focus("sketch-plane-xy", false);
     }
 }
@@ -181,7 +192,7 @@ fn arm(tab: &mut Tab, tool: Tool, tx: &mut Tx) {
 }
 
 pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(tab.model_ui.workspace, Workspace::Planes)
+    if matches!(tab.model_ui.workspace, Workspace::Planes { .. })
         && tx.focused() == Some("sketch-plane-xy")
         && event.key == Key::Enter
         && !tx.key_repeat()
@@ -209,7 +220,7 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
     let mut rail = col().gap(4.).key("sketch-workspace-controls");
     match &tab.model_ui.workspace {
         Workspace::Modeling => rail,
-        Workspace::Planes => rail.child(exit_button(kit, id, "Cancel")),
+        Workspace::Planes { .. } => rail.child(exit_button(kit, id, "Cancel", None)),
         Workspace::Sketch(s) => {
             let name =
                 s.id.as_deref()
@@ -219,18 +230,19 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                     })
                     .unwrap_or_else(|| "New Sketch".into());
             rail = rail
-                .child(exit_button(kit, id, "Exit Sketching [Esc]"))
+                .child(exit_button(kit, id, "Exit Sketching", Some("Esc")))
                 .child(
                     text(format!("{name} · XY"))
                         .font(type_::BODY)
                         .color(kit.c.text_muted)
                         .key("sketch-active-plane"),
                 );
-            for (tool, label, glyph, key) in [
-                (Tool::Line, "Line  [L]", Glyph::Line, "model-sketch-line"),
+            for (tool, label, shortcut, glyph, key) in [
+                (Tool::Line, "Line", "L", Glyph::Line, "model-sketch-line"),
                 (
                     Tool::Rectangle,
-                    "Rectangle  [R]",
+                    "Rectangle",
+                    "R",
                     Glyph::Face,
                     "model-rectangle",
                 ),
@@ -243,98 +255,112 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                 if s.tool == Some(tool) {
                     a.button = a.button.variant(IconButtonVariant::Contrast).pressed(true);
                 }
-                let labels = col()
-                    .gap(0.)
-                    .inert()
-                    .child(text(label).font(type_::BODY).color(kit.c.text_base))
-                    .children((tool == Tool::Rectangle).then(|| {
-                        text("Center")
-                            .font(rune::TextStyle::new(11., 400.))
-                            .color(kit.c.text_muted)
-                    }));
-                rail = rail.child(
-                    row()
-                        .gap(8.)
-                        .items_center()
-                        .key(format!("{key}-row"))
-                        .child(a.button.build(kit).key(key))
-                        .child(labels),
-                );
+                rail = rail.child(tool_row(
+                    kit,
+                    a,
+                    key,
+                    Some(shortcut),
+                    (tool == Tool::Rectangle).then_some("Center"),
+                ));
             }
+            let step = coordinates::display(crate::preview::sketch_grid_step(tab));
+            let grid = if tab.model_ui.grid_snap_disabled {
+                "Grid off"
+            } else {
+                "Grid"
+            };
+            rail = rail.child(
+                Button::new(format!("{grid} · {step} mm"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(tab) = s.tabs.get_mut(id) {
+                            tab.model_ui.grid_snap_disabled = !tab.model_ui.grid_snap_disabled;
+                            refresh_pointer(tab);
+                            tx.focus("preview-surface", false);
+                        }
+                    })
+                    .build(kit)
+                    .key("sketch-grid-snap"),
+            );
             rail
         }
     }
 }
 
-fn exit_button(kit: &Kit, id: crate::tabs::TabId, label: &'static str) -> El {
-    action(label, Glyph::Cancel)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            if let Some(tab) = s.tabs.get_mut(id) {
-                tab.model_ui.workspace = Workspace::Modeling;
-                tx.focus("preview-surface", false);
-            }
-        })
-        .build(kit, "sketch-exit")
+fn tool_row(kit: &Kit, a: RailAction, key: &str, shortcut: Option<&str>, mode: Option<&str>) -> El {
+    let labels = col()
+        .inert()
+        .child(
+            row()
+                .gap(5.)
+                .items_center()
+                .child(
+                    text(a.label)
+                        .font(type_::BODY)
+                        .color(kit.c.text_base)
+                        .key(format!("{key}-label")),
+                )
+                .children(shortcut.map(|shortcut| {
+                    text(shortcut)
+                        .font(rune::TextStyle::new(10., 500.))
+                        .color(kit.c.text_muted)
+                        .px(4.)
+                        .py(2.)
+                        .radius(3.)
+                        .fill(kit.c.layer_01)
+                        .key(format!("{key}-shortcut"))
+                })),
+        )
+        .children(mode.map(|mode| {
+            text(mode)
+                .font(rune::TextStyle::new(11., 400.))
+                .color(kit.c.text_muted)
+        }));
+    row()
+        .gap(8.)
+        .items_center()
+        .key(format!("{key}-row"))
+        .child(a.button.build(kit).key(key))
+        .child(labels)
 }
 
-fn round(n: f64) -> f64 {
-    (n * 100.).round() / 100.
-}
-
-fn point(tab: &Tab, screen: [f32; 2], size: [f32; 2]) -> Option<Point> {
-    let sketch = current(tab)?;
-    let tool = sketch.tool?;
-    let projection = Projection::current(tab, size);
-    let world_origin @ [u, v, z] = origin(tab);
-    let [x, y] = projection.on_plane(screen, z)?;
-    let local = [x - u, y - v];
-    let fixed = |[a, b]: [f64; 2]| Point {
-        world: [u + a, v + b, z],
-        source: format!("[{a},{b}]"),
-        kind: None,
-    };
-    if !tab.model_ui.snap_disabled {
-        let distance = |world| {
-            let [a, b] = projection.screen(world);
-            (a - screen[0]).hypot(b - screen[1])
-        };
-        let origin_distance = distance(world_origin);
-        let outline = sketch
-            .id
-            .as_deref()
-            .and_then(|id| sketch_faces::outline(tab, id));
-        if let Some((site, world)) = outline.and_then(|o| snapping::pick(o, projection, screen))
-            && distance(world) < origin_distance
-        {
-            let mut p = fixed(site.point);
-            if tool == Tool::Line {
-                p.source = site.source.clone();
-            }
-            p.world = world;
-            p.kind = Some(site.kind);
-            return Some(p);
+fn exit_button(
+    kit: &Kit,
+    id: crate::tabs::TabId,
+    label: &'static str,
+    shortcut: Option<&str>,
+) -> El {
+    let a = action(label, Glyph::Cancel).on_press(move |s: &mut State, tx: &mut Tx| {
+        if let Some(tab) = s.tabs.get_mut(id) {
+            tab.model_ui.workspace = Workspace::Modeling;
+            tx.focus("preview-surface", false);
         }
-        if origin_distance <= 7. {
-            return Some(fixed([0.; 2]));
-        }
-        if let Some((edge, t, xy)) = outline
-            .and_then(|o| o.topology.as_ref())
-            .and_then(|topology| topology.snap(local, 7. * projection.world_per_pixel([x, y, z])))
-        {
-            let mut p = fixed(xy);
-            if tool == Tool::Line {
-                p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
-            }
-            return Some(p);
-        }
-    }
-    Some(fixed(local.map(round)))
+    });
+    tool_row(kit, a, "sketch-exit", shortcut, None)
 }
 
 pub fn hover(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) {
-    let point = point(tab, screen, size);
+    if let Some(sketch) = current_mut(tab) {
+        sketch.pointer = Some((screen, size));
+        refresh_pointer(tab);
+    }
+}
+
+pub fn refresh_pointer(tab: &mut Tab) {
+    let point = current(tab).and_then(|s| {
+        let (screen, size) = s.pointer?;
+        coordinates::point(tab, s, screen, size)
+    });
     if let Some(sketch) = current_mut(tab) {
         sketch.hover = point;
+    }
+}
+
+pub fn modifiers(tab: &mut Tab, shift: bool) {
+    if let Some(s) = current_mut(tab)
+        && s.shift != shift
+    {
+        s.shift = shift;
+        refresh_pointer(tab);
     }
 }
 
@@ -342,20 +368,21 @@ pub fn clear_hover(tab: &mut Tab) {
     if let Some(s) = current_mut(tab)
         && s.start.is_none()
     {
+        s.pointer = None;
         s.hover = None;
     }
 }
 
 pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
-    let Some(point) = point(tab, screen, size) else {
+    hover(tab, screen, size);
+    let Some(s) = current_mut(tab) else {
         return false;
     };
-    let s = current_mut(tab).unwrap();
     if s.start.is_none() {
-        s.start = Some(point);
+        s.start = s.hover.take();
+        refresh_pointer(tab);
         return false;
     }
-    s.hover = Some(point);
     commit(tab)
 }
 
@@ -371,7 +398,7 @@ fn commit(tab: &mut Tab) -> bool {
             let Some(end) = s.hover.as_ref() else {
                 return false;
             };
-            if (start.world[0] - end.world[0]).hypot(start.world[1] - end.world[1]) < 0.01 {
+            if (start.local[0] - end.local[0]).hypot(start.local[1] - end.local[1]) <= 1e-7 {
                 return false;
             }
             (
@@ -383,9 +410,8 @@ fn commit(tab: &mut Tab) -> bool {
             let Some([w, h]) = s.size() else {
                 return false;
             };
-            let [u, v, _] = origin(tab);
-            let [x, y, _] = start.world;
-            let [a, b] = [x - u - w / 2., y - v - h / 2.];
+            let [x, y] = start.local;
+            let [a, b] = [x - w / 2., y - h / 2.];
             (
                 "rectangle",
                 format!("rectangle({{ at: [{a}, {b}], size: [{w}, {h}] }})"),
@@ -394,12 +420,22 @@ fn commit(tab: &mut Tab) -> bool {
         None => return false,
     };
     let id = s.id.clone();
-    let Some(new_id) = sketch_faces::add_drawing(tab, id.as_deref(), prefix, &drawing) else {
+    let Some((new_id, key)) = sketch_faces::add_drawing(tab, id.as_deref(), prefix, &drawing)
+    else {
         return false;
     };
     let s = current_mut(tab).unwrap();
+    let next_start = if s.tool == Some(Tool::Line) {
+        s.hover.take().map(|mut end| {
+            end.source = format!(r#"{{ edge: "{key}.line", t: 1 }}"#);
+            end
+        })
+    } else {
+        None
+    };
     s.id = Some(new_id);
     s.cancel_draft();
+    s.start = next_start;
     true
 }
 
@@ -416,57 +452,134 @@ pub fn enter_dimension(tab: &mut Tab, tx: &mut Tx) -> bool {
     commit(tab)
 }
 
-pub fn plane_picker(tab: &Tab, kit: &Kit) -> Option<El> {
-    if !matches!(tab.model_ui.workspace, Workspace::Planes) {
+pub fn plane_picker(tab: &Tab, size: [f32; 2]) -> Option<El> {
+    let Workspace::Planes { hovered } = tab.model_ui.workspace else {
         return None;
-    }
+    };
     let id = tab.id;
+    let projection = Projection::current(tab, size);
+    let unit = projection.world_per_pixel([0.; 3]);
+    let [near, far] = [14. * unit, 102. * unit];
+    let corners = [
+        [near, near, 0.],
+        [far, near, 0.],
+        [far, far, 0.],
+        [near, far, 0.],
+    ]
+    .map(|p| projection.screen(p));
+    let min: [f32; 2] = std::array::from_fn(|i| {
+        corners
+            .iter()
+            .map(|p| p[i])
+            .fold(f32::INFINITY, f32::min)
+            .clamp(0., size[i])
+    });
+    let max: [f32; 2] = std::array::from_fn(|i| {
+        corners
+            .iter()
+            .map(|p| p[i])
+            .fold(f32::NEG_INFINITY, f32::max)
+            .clamp(0., size[i])
+    });
+    let hit = move |p: rune::PointerEvent| {
+        projection
+            .on_plane([min[0] + p.x, min[1] + p.y], 0.)
+            .is_some_and(|[x, y]| (near..=far).contains(&x) && (near..=far).contains(&y))
+    };
+    let fill = Color {
+        a: if hovered { 0.26 } else { 0.10 },
+        ..Color::srgb(0xbababa)
+    };
     Some(
         col()
             .key("sketch-plane-picker")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .center()
+            .clip_rounded(0.)
             .child(
-                Button::new("XY Plane")
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = s.tabs.get_mut(id) {
-                            begin(tab, None, [0.; 3], tx);
+                canvas(Shape::new().fill(corners.to_vec(), fill))
+                    .size(size[0], size[1])
+                    .pin(Some(0.), Some(0.), None, None)
+                    .inert(),
+            )
+            .child(
+                rune::el()
+                    .key("sketch-plane-xy")
+                    .label("XY Plane")
+                    .hit()
+                    .focusable(true)
+                    .no_focus_ring()
+                    .cursor(if hovered {
+                        rune::Cursor::Pointer
+                    } else {
+                        rune::Cursor::Default
+                    })
+                    .pin(Some(min[0]), Some(min[1]), None, None)
+                    .size((max[0] - min[0]).max(1.), (max[1] - min[1]).max(1.))
+                    .on_pointer_move_local(move |s: &mut State, p, _| {
+                        plane_hover(s, id, hit(p));
+                    })
+                    .on_hover_change(move |s: &mut State, inside, _| {
+                        if !inside {
+                            plane_hover(s, id, false);
                         }
                     })
-                    .build(kit)
-                    .size(100., 64.)
-                    .key("sketch-plane-xy"),
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if tx.press_point().is_none_or(hit)
+                            && let Some(tab) = s.tabs.get_mut(id)
+                        {
+                            begin(tab, None, [0.; 3], tx);
+                        }
+                    }),
             ),
     )
 }
 
+fn plane_hover(state: &mut State, id: crate::tabs::TabId, next: bool) {
+    if let Some(tab) = state.tabs.get_mut(id)
+        && let Workspace::Planes { hovered } = &mut tab.model_ui.workspace
+    {
+        *hovered = next;
+    }
+}
+
 pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
     let label = match &tab.model_ui.workspace {
-        Workspace::Planes => "Select a plane to start sketching.",
+        Workspace::Planes { .. } => "Select a plane to start sketching.",
         Workspace::Sketch(s) => match (s.tool?, s.start.is_some()) {
             (Tool::Line, false) => "Click the start point.",
             (Tool::Line, true) => "Click the end point.",
             (Tool::Rectangle, false) => "Click the center.",
             (Tool::Rectangle, true) => "Click a corner, or enter dimensions and press Return.",
         },
-        Workspace::Modeling => return None,
+        Workspace::Modeling => {
+            if !solid_selection::one_face_selected(tab) {
+                return None;
+            }
+            return tab
+                .model_ui
+                .extrude_face_hint
+                .as_deref()
+                .map(|message| top_hint(kit, message, "model-extrude-face-hint"));
+        }
     };
-    Some(
-        row()
-            .key("sketch-tool-hint-overlay")
-            .pin(Some(0.), Some(12.), Some(0.), None)
-            .justify_center()
-            .inert()
-            .child(
-                text(label)
-                    .key("sketch-tool-hint")
-                    .font(type_::BODY)
-                    .color(kit.c.text_base)
-                    .padding(8.)
-                    .radius(6.)
-                    .fill(kit.c.layer_01),
-            ),
-    )
+    Some(top_hint(kit, label, "sketch-tool-hint"))
+}
+
+fn top_hint(kit: &Kit, label: &str, key: &str) -> El {
+    row()
+        .key(format!("{key}-overlay"))
+        .pin(Some(0.), Some(12.), Some(0.), None)
+        .justify_center()
+        .inert()
+        .child(
+            text(label)
+                .key(key)
+                .font(type_::BODY)
+                .color(kit.c.text_base)
+                .padding(8.)
+                .radius(6.)
+                .fill(kit.c.layer_01),
+        )
 }
 
 pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
@@ -503,7 +616,7 @@ pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
                 .child(
                     TextInput::new(&s.dimensions[i])
                         .label(format!("Rectangle {label} in millimeters"))
-                        .placeholder(format!("{n} mm"))
+                        .placeholder(format!("{} mm", coordinates::display(n)))
                         .on_edit_opt(move |s: &mut State| {
                             Some(&mut current_mut(s.tabs.get_mut(id)?)?.dimensions[i])
                         })

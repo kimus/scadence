@@ -21,6 +21,7 @@ enum Input {
     Solid {
         id: String,
         face: crate::solid_mesh::NamedFace,
+        edges: Vec<crate::solid_mesh::Segment>,
         mode: model::SolidExtrudeMode,
     },
 }
@@ -41,14 +42,19 @@ pub struct Draft {
 }
 
 impl Draft {
+    fn separates(&self, distance: f64) -> bool {
+        distance > 0.
+            && matches!(
+                self.input,
+                Input::Solid {
+                    mode: model::SolidExtrudeMode::New,
+                    ..
+                }
+            )
+    }
+
     fn replacement(&self, distance: f64) -> String {
-        let result = if matches!(
-            self.input,
-            Input::Solid {
-                mode: model::SolidExtrudeMode::New,
-                ..
-            }
-        ) {
+        let result = if self.separates(distance) {
             ", result: { mode: \"new\" }"
         } else {
             ""
@@ -58,12 +64,25 @@ impl Draft {
 
     fn result_id(&self) -> &str {
         match &self.input {
-            Input::Solid {
-                id,
-                mode: model::SolidExtrudeMode::Add,
-                ..
-            } => id,
+            Input::Solid { id, .. } if !self.separates(self.distance.unwrap_or(0.)) => id,
             _ => &self.binding,
+        }
+    }
+
+    fn validated_distance(&self) -> Result<f64, &'static str> {
+        match self.input {
+            Input::Sketch { .. } => input_distance(&self.field)
+                .filter(|d| *d > 0.)
+                .ok_or("Enter a positive distance"),
+            Input::Solid { face, .. } => {
+                let distance = input_distance(&self.field)
+                    .filter(|d| *d != 0.)
+                    .ok_or("Enter a nonzero distance")?;
+                if distance <= -face.thickness {
+                    return Err("Push must leave some thickness");
+                }
+                Ok(distance)
+            }
         }
     }
 
@@ -142,13 +161,14 @@ pub(super) fn start(
 pub(super) fn start_solid(tab: &mut Tab, tx: &mut Tx) -> Result<(), String> {
     let source = &tab.document.edit.text;
     let model = model::read(source)?;
-    let (target, face) =
-        super::solid_selection::box_face(tab, &model).ok_or("Select one current named box face")?;
+    let (target, face, edges) = super::solid_selection::extrudable_solid_face(tab, &model)
+        .ok_or("This face can’t be extruded. Select a full face of a rectangular solid or a sketch extrusion’s top or bottom cap.")?;
     let selection = format!("{}.face({:?})", target.binding, face.face.name());
     let site = model.declaration_site(source);
     let input = Input::Solid {
         id: target.body.id.clone(),
         face,
+        edges,
         mode: model::SolidExtrudeMode::Add,
     };
     start_draft(
@@ -246,7 +266,7 @@ fn input_distance(field: &TextEdit) -> Option<f64> {
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v > 0.)
+        .filter(|v| v.is_finite())
 }
 
 fn accept_distance(tab: &mut Tab) {
@@ -254,13 +274,15 @@ fn accept_distance(tab: &mut Tab) {
     let Some(draft) = &mut tab.model_ui.extrude else {
         return;
     };
-    let distance = input_distance(&draft.field);
+    let distance = draft.validated_distance().ok();
     if draft.distance != distance {
+        let changed_result = draft.separates(draft.distance.unwrap_or(0.))
+            != draft.separates(distance.unwrap_or(0.));
         tab.model_ui.draft_version += 1;
         draft.version = tab.model_ui.draft_version;
         draft.distance = distance;
         draft.error = None;
-        if distance.is_none() {
+        if distance.is_none() || changed_result {
             draft.mesh = None;
         }
     }
@@ -318,11 +340,8 @@ pub fn mesh(tab: &Tab) -> Option<&Arc<Mesh>> {
 pub fn replaced_body(tab: &Tab) -> Option<&str> {
     let draft = current(tab)?;
     if draft.mesh.is_some()
-        && let Input::Solid {
-            id,
-            mode: model::SolidExtrudeMode::Add,
-            ..
-        } = &draft.input
+        && !draft.separates(draft.distance.unwrap_or(0.))
+        && let Input::Solid { id, .. } = &draft.input
     {
         Some(id)
     } else {
@@ -372,16 +391,15 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
     };
     let (sketch, boundary) = match &draft.input {
         Input::Sketch { id, boundary } => (id, boundary),
-        Input::Solid { face, .. } => {
-            return shape.stroke(
-                face.corners
-                    .into_iter()
-                    .chain(face.corners.first().copied())
-                    .map(|p| projection.screen(p))
-                    .collect::<Vec<_>>(),
-                2.3,
-                ink,
-            );
+        Input::Solid { edges, .. } => {
+            for edge in edges {
+                shape = shape.stroke(
+                    edge.map(|p| projection.screen(p.map(f64::from))).to_vec(),
+                    2.3,
+                    ink,
+                );
+            }
+            return shape;
         }
     };
     let Some(outline) = sketch_faces::outline(tab, sketch) else {
@@ -419,6 +437,45 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
     shape
 }
 
+fn grid_step(tab: &Tab) -> Option<f64> {
+    (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab))
+}
+
+fn distance_step(tab: &Tab, kit: &Kit, draft: &Draft, increase: bool) -> El {
+    let id = tab.id;
+    let key = if increase { "up" } else { "down" };
+    let next = input_distance(&draft.field).and_then(|distance| {
+        let step = grid_step(tab).unwrap_or(1.);
+        let next = if increase {
+            distance + step
+        } else {
+            distance - step
+        };
+        (next.is_finite()
+            && (matches!(draft.input, Input::Solid { .. }) || next > 0.)
+            && next != distance)
+            .then_some(next)
+    });
+    parameters::step_control(
+        kit,
+        increase,
+        "extrusion distance",
+        format!("model-extrude-distance-{key}"),
+        next.is_none(),
+        move |s: &mut State, tx: &mut Tx| {
+            if let Some(tab) = s.tabs.get_mut(id)
+                && let Some(next) = next
+                && current(tab).is_some()
+                && let Some(draft) = tab.model_ui.extrude.as_mut()
+            {
+                draft.field = TextEdit::new(next.to_string());
+                accept_distance(tab);
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+        },
+    )
+}
+
 pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
     let draft = current(tab)?;
     let id = tab.id;
@@ -433,29 +490,39 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
     } else {
         [0., 0.]
     };
-    let offset = (pixels * projected_distance(draft.distance.unwrap_or(10.))).max(28.) as f32;
+    let can_push = matches!(draft.input, Input::Solid { .. });
+    let signed_offset = pixels * projected_distance(draft.distance.unwrap_or(10.));
+    let offset = if can_push {
+        signed_offset
+    } else {
+        signed_offset.max(28.)
+    } as f32;
     let tip = [
         (base[0] + offset * direction[0]).clamp(16., size[0].max(34.) - 16.),
         (base[1] + offset * direction[1]).clamp(18., size[1].max(38.) - 20.),
     ];
-    let ink = rune::Color {
-        r: 0.18,
-        g: 0.60,
-        b: 1.,
-        a: 1.,
-    };
+    let ink = rune::Color::srgb(0xd1f6ff);
+    let contrast = rune::Color::srgb(0x10212c);
     let arrow = if movable {
-        let [dx, dy] = direction;
-        let wing = |side: f32| {
-            [
-                12. - dx * 5. - side * dy * 7.,
-                12. - dy * 5. + side * dx * 7.,
-            ]
+        const HALF: f32 = 18.;
+        let [dx, dy] = if offset < 0. {
+            direction.map(|v| -v)
+        } else {
+            direction
         };
+        let arrowhead = [
+            [HALF + dx * 5., HALF + dy * 5.],
+            [HALF - dx * 8. - dy * 8., HALF - dy * 8. + dx * 8.],
+            [HALF - dx * 8. + dy * 8., HALF - dy * 8. - dx * 8.],
+        ];
+        let outline = arrowhead
+            .into_iter()
+            .chain([arrowhead[0]])
+            .collect::<Vec<_>>();
         Some(
             col()
-                .pin(Some(tip[0] - 12.), Some(tip[1] - 12.), None, None)
-                .size(24., 24.)
+                .pin(Some(tip[0] - HALF), Some(tip[1] - HALF), None, None)
+                .size(2. * HALF, 2. * HALF)
                 .hit()
                 .cursor(if dx.abs() > dy.abs() {
                     rune::Cursor::ResizeEw
@@ -466,12 +533,12 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                 .key("model-extrude-arrow")
                 .label("Drag extrusion distance")
                 .child(
-                    canvas(Shape::new().stroke(
-                        vec![wing(-1.), [12. + dx * 3., 12. + dy * 3.], wing(1.)],
-                        2.5,
-                        ink,
-                    ))
-                    .size(24., 24.)
+                    canvas(
+                        Shape::new()
+                            .stroke(outline, 4., contrast)
+                            .fill(arrowhead.to_vec(), ink),
+                    )
+                    .size(2. * HALF, 2. * HALF)
                     .inert(),
                 )
                 .on_drag(move |state: &mut State, d, tx| {
@@ -485,17 +552,25 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                         accept_distance(tab);
                         d.data_xy[0] =
                             current(tab).and_then(|draft| draft.distance).unwrap_or(10.) as f32;
-                    } else if let Some(draft) = &mut tab.model_ui.extrude {
-                        let along = (projected_distance(f64::from(d.data_xy[0]))
+                    } else {
+                        let step = grid_step(tab).unwrap_or(0.01);
+                        let Some(draft) = &mut tab.model_ui.extrude else {
+                            return;
+                        };
+                        let along = projected_distance(f64::from(d.data_xy[0]))
                             + (f64::from(d.dx) * delta[0] + f64::from(d.dy) * delta[1])
-                                / (pixels * pixels))
-                            .max(0.);
+                                / (pixels * pixels);
+                        let along = if can_push { along } else { along.max(0.) };
                         let inverse = 1. - rate * along;
                         if inverse <= 1e-6 {
                             return;
                         }
-                        let distance = (along / inverse).max(0.01);
-                        let distance = (distance * 100.).round() / 100.;
+                        let distance = snapping::quantize(along / inverse, step);
+                        let distance = if can_push {
+                            distance
+                        } else {
+                            distance.max(step)
+                        };
                         if draft.distance != Some(distance) {
                             draft.field = TextEdit::new(format!("{distance}"));
                         }
@@ -508,10 +583,14 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         None
     };
     let shaft = movable.then(|| {
-        canvas(Shape::new().stroke(vec![base, tip], 1.5, ink))
-            .size(size[0], size[1])
-            .pin(Some(0.), Some(0.), None, None)
-            .inert()
+        canvas(Shape::new().stroke(vec![base, tip], 5.5, contrast).stroke(
+            vec![base, tip],
+            2.5,
+            ink,
+        ))
+        .size(size[0], size[1])
+        .pin(Some(0.), Some(0.), None, None)
+        .inert()
     });
     let field = TextInput::new(&draft.field)
         .label("Extrusion distance in millimeters")
@@ -530,25 +609,51 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
             tx.wake_after(std::time::Duration::ZERO);
         })
         .on_submit(move |s: &mut State, tx: &mut Tx| confirm(s, id, tx))
+        .leading(distance_step(tab, kit, draft, false))
+        .trailing(distance_step(tab, kit, draft, true))
         .build(kit)
-        .w(86.)
+        .w(134.)
         .key("model-extrude-distance");
     let solid_mode = match draft.input {
-        Input::Solid { mode, .. } => Some(mode),
+        Input::Solid { mode, .. } if input_distance(&draft.field).is_none_or(|d| d >= 0.) => {
+            Some(mode)
+        }
         _ => None,
     };
-    let typed_distance = input_distance(&draft.field);
-    let can_apply =
-        typed_distance.is_some() && (draft.distance != typed_distance || draft.error.is_none());
+    let max_width = if solid_mode.is_some() { 224. } else { 180. };
+    let panel_x = if tip[0] + 19. + max_width <= size[0] {
+        tip[0] + 19.
+    } else {
+        (tip[0] - 19. - max_width).max(0.)
+    };
     let mut controls = col()
+        .key("model-extrude-controls")
         .gap(4.)
         .padding(6.)
-        .max_w(224.)
+        .max_w(max_width)
         .radius(6.)
         .fill(kit.c.layer_01)
         .hit()
+        .on_any_press(move |_: &mut State, button, p, tx| {
+            if button != rune::PointerButton::Primary
+                || ((0. ..=p.w).contains(&p.x) && (0. ..=p.h).contains(&p.y))
+            {
+                return;
+            }
+            tx.elements_at(p.window_x, p.window_y, move |s: &mut State, stack, tx| {
+                let on_arrow = stack.iter().any(|picked| {
+                    picked
+                        .path()
+                        .split('/')
+                        .any(|key| key == "model-extrude-arrow")
+                });
+                if !on_arrow {
+                    confirm(s, id, tx);
+                }
+            });
+        })
         .pin(
-            Some((tip[0] + 14.).min((size[0] - 224.).max(0.))),
+            Some(panel_x),
             Some(
                 (tip[1] - 20.)
                     .min((size[1] - if solid_mode.is_some() { 132. } else { 100. }).max(0.)),
@@ -582,30 +687,9 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                 );
             }
             modes
-        }))
-        .child(
-            row()
-                .gap(4.)
-                .child(
-                    Button::new("Apply")
-                        .disabled(!can_apply)
-                        .on_press(move |s: &mut State, tx: &mut Tx| confirm(s, id, tx))
-                        .build(kit)
-                        .key("model-apply-extrude"),
-                )
-                .child(
-                    Button::new("Cancel")
-                        .on_press(move |s: &mut State| {
-                            if let Some(tab) = s.tabs.get_mut(id) {
-                                cancel_tools(tab);
-                            }
-                        })
-                        .build(kit)
-                        .key("model-cancel-extrude"),
-                ),
-        );
+        }));
     let error = if draft.distance.is_none() {
-        Some("Enter a positive distance")
+        draft.validated_distance().err()
     } else {
         draft.error.as_deref()
     };

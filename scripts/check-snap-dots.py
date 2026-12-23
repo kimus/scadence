@@ -63,9 +63,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert item(restored, "model-snap-kind")["text"] == "Center"
     assert model.read_text() == SOURCE
 
-    run(tmp, "free-after-snap", disabled + [click(2.08, point((-8.6,.2))),
+    run(tmp, "grid-after-magnet-off", disabled + [click(2.08, point((-8.6,.2))),
                  dict(t=2.51, menu="file-save")], 2.91)
-    assert 'from: { edge: "panel.right", t: 0.5 }, to: [-8.6,0.2]' in model.read_text()
+    assert 'from: { edge: "panel.right", t: 0.5 }, to: [-8,0]' in model.read_text()
     model.write_text(SOURCE)
     run(tmp, "linked-center", begin_midpoint + [click(1.52, point((-9,0))),
                  dict(t=1.99, menu="file-save")], 2.41)
@@ -90,4 +90,4 @@ with tempfile.TemporaryDirectory() as directory:
     match = re.search(r'line_1: line\(\{ from: \[([^,]+),([^\]]+)\]', model.read_text())
     assert match and math.dist(tuple(map(float, match.groups())), crossing) < 1e-8
 
-print("Snap: four hover types, direct regions, default-on magnet, mid-line toggle, persistence, and free or linked endpoints")
+print("Snap: four hover types, direct regions, default-on magnet, mid-line toggle, persistence, and grid or linked endpoints")

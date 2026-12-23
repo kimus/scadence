@@ -39,7 +39,7 @@ Choosing Add Box or Draw Line SHALL start a placement tool without editing sourc
 
 ### Requirement: Interactive Extrude distance
 
-Starting Extrude on selected sketch faces SHALL create a draft without editing the source or adding a History step. The viewport SHALL keep the selected footprint highlighted, show an arrow aligned to the extrusion direction and an editable distance near the selection, and preview valid distances as the user drags or types. The numeric field SHALL remain usable in views where the arrow's direction cannot be dragged reliably.
+Starting Extrude on selected sketch faces SHALL create a draft without editing the source or adding a History step. The viewport SHALL keep the selected footprint highlighted, show an arrow aligned to the extrusion direction and an editable distance near the selection, and preview valid distances as the user drags or types. The numeric field SHALL remain usable in views where the arrow's direction cannot be dragged reliably. Enter, Tab, and a primary click outside the extrusion controls SHALL commit a valid draft. Interacting with the arrow or a solid result control SHALL NOT itself commit. Escape SHALL cancel the draft without an explicit Cancel button.
 
 #### Scenario: Drag or type a distance and commit
 - **WHEN** the user drags the extrusion arrow in an oblique view, then types a valid distance and presses Enter

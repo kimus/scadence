@@ -160,11 +160,13 @@ pub(super) fn summary(tab: &Tab) -> Option<String> {
 
 pub fn clear(tab: &mut Tab) -> bool {
     tab.model_ui.before_solid_press = None;
+    tab.model_ui.extrude_face_hint = None;
     let selection = std::mem::take(&mut tab.model_ui.selection);
     !selection.is_empty()
 }
 
 pub fn preview_replaced(tab: &mut Tab) {
+    tab.model_ui.extrude_face_hint = None;
     tab.model_ui.selection.faces.clear();
     tab.model_ui.selection.edges.clear();
     tab.model_ui.selection.regions.clear();
@@ -338,6 +340,7 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2], shift: bool, count:
     if !idle(tab) || count == 0 {
         return;
     }
+    tab.model_ui.extrude_face_hint = None;
     let (id, patch, region, edge) = match hit(tab, point, size) {
         Some(ViewportHit::Solid(id, patch)) => (Some(id.to_owned()), patch, false, None),
         Some(ViewportHit::Region(id, face)) => (Some(id.to_owned()), Some(face), true, None),
@@ -432,10 +435,14 @@ pub(super) fn one_face_selected(tab: &Tab) -> bool {
         && tab.model_ui.selection.edges.is_empty()
 }
 
-pub(super) fn box_face<'a>(
+pub(super) fn extrudable_solid_face<'a>(
     tab: &Tab,
     model: &'a model::Model,
-) -> Option<(&'a model::Feature, crate::solid_mesh::NamedFace)> {
+) -> Option<(
+    &'a model::Feature,
+    crate::solid_mesh::NamedFace,
+    Vec<crate::solid_mesh::Segment>,
+)> {
     let selection = &tab.model_ui.selection;
     if !current(tab) || !one_face_selected(tab) {
         return None;
@@ -444,11 +451,21 @@ pub(super) fn box_face<'a>(
     if tab.model_ui.hidden_bodies.contains(body) {
         return None;
     }
-    let feature = model.feature(body).filter(|f| f.has_box_faces())?;
-    Some((
-        feature,
-        tab.preview.solids.get(body)?.named_box_face(*patch)?,
-    ))
+    let feature = model.feature(body)?;
+    let mesh = tab.preview.solids.get(body)?;
+    let face = if feature.has_box_faces() || (feature.has_extrusion_caps() && mesh.is_box()) {
+        mesh.named_box_face(*patch)?
+    } else if feature.has_extrusion_caps() {
+        mesh.named_extrusion_cap(*patch)?
+    } else {
+        return None;
+    };
+    let edges = mesh.patches[*patch]
+        .edges
+        .clone()
+        .map(|i| mesh.edges[i as usize].segment)
+        .collect();
+    Some((feature, face, edges))
 }
 
 fn extrudable_sketch(tab: &Tab) -> Option<&str> {

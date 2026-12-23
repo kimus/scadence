@@ -243,6 +243,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
         canvas(shape).size(18., 18.).inert()
     })
     .label("Appearance")
+    .disabled(crate::modeling::workspace::editing(tab))
     .expanded(tab.camera.appearance_open)
     .side(34.)
     .on_press(move |state: &mut State, tx: &mut rune::Tx| {
@@ -255,7 +256,8 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
     .key("appearance-toggle");
     let snap = model.then(|| {
         let on = !tab.model_ui.snap_disabled;
-        let button = IconButton::from_el_with(|ink| {
+        let surface = kit.c.bg_button_neutral;
+        IconButton::from_el_with(move |ink| {
             let bow = (0..=16).map(|i| {
                 let t = i as f32 * std::f32::consts::PI / 16.;
                 [9. - 5. * t.cos(), 10. + 5. * t.sin()]
@@ -265,10 +267,16 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
                 .chain(bow)
                 .chain([[14., 3.]])
                 .collect();
-            let shape = Shape::new()
+            let mut shape = Shape::new()
                 .stroke(path, 2.2, ink)
                 .stroke(vec![[3., 6.], [5., 6.]], 1., ink)
                 .stroke(vec![[13., 6.], [15., 6.]], 1., ink);
+            if !on {
+                let slash = vec![[2., 16.], [16., 2.]];
+                shape = shape
+                    .stroke(slash.clone(), 4., surface)
+                    .stroke(slash, 1.4, ink);
+            }
             canvas(shape).size(18., 18.).inert()
         })
         .label("Snap")
@@ -281,21 +289,11 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
         .on_press(move |state: &mut State| {
             if let Some(tab) = state.tabs.get_mut(id) {
                 tab.model_ui.snap_disabled = !tab.model_ui.snap_disabled;
-                crate::modeling::placement::clear_hover(tab);
+                crate::modeling::workspace::refresh_pointer(tab);
             }
-        });
-        let accent = kit.c.border_focus;
-        button
-            .pressed(on)
-            .skin_with(move |mut skin| {
-                if on {
-                    skin.ring = Some((1., accent));
-                    skin.fill = skin.fill.mix(accent, 0.28);
-                }
-                skin
-            })
-            .build(kit)
-            .key("model-snap-toggle")
+        })
+        .build(kit)
+        .key("model-snap-toggle")
     });
     let toolbar = col()
         .w(42.0)

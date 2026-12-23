@@ -80,7 +80,8 @@ with tempfile.TemporaryDirectory() as directory:
     band = run(tmp, "round-box-curved-face", open_round
                + [click(1.05, on_round_box((15, 2-math.sqrt(2), 8+math.sqrt(2))))],
                1.55, "target/fillet-face-selection.png")
-    assert selection(band) == "1 face" and absent(band, "model-extrude")
+    assert selection(band) == "1 face" and item(band, "model-extrude")
+    assert absent(band, "model-extrude-face-hint")
     offset = 2 / math.sqrt(3)
     corner = (28 + offset, 2 - offset, 8 + offset)
     combined = run(tmp, "round-box-band-and-corner", open_round

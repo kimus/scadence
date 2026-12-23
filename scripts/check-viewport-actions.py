@@ -97,7 +97,14 @@ with tempfile.TemporaryDirectory() as directory:
     assert math.dist(arrow, expected_tip) < 1  # The arrow still uses the oblique camera.
     assert distance(draft) == 10
     assert absent(draft, "model-extrude-status")
+    assert absent(draft, "model-apply-extrude") and absent(draft, "model-cancel-extrude")
     assert absent(draft, "model-item-body") and model.read_text() == source
+    stepped = run(tmp, "step-distance", draft_steps + [tap(2.15, "model-extrude-distance-up")], 2.65)
+    assert distance(stepped) == 12 and absent(stepped, "model-item-body")
+    assert model.read_text() == source
+    restored_step = run(tmp, "step-back", draft_steps + [tap(2.15, "model-extrude-distance-up"),
+                        tap(2.41, "model-extrude-distance-down")], 2.84)
+    assert distance(restored_step) == 10 and absent(restored_step, "model-item-body")
 
     typing = draft_steps + [dict(t=2.1, focus_key="input"), event(2.2, "key", name="a", cmd=True),
                             event(2.3, "paste", text="18")]
@@ -112,7 +119,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     drag = event(2.2, "drag", x=arrow[0], y=arrow[1], dx=0, dy=-42, dur=.27)
     dragged = run(tmp, "drag", draft_steps + [drag], 2.95)
-    assert distance(dragged) > 18 and model.read_text() == source
+    assert distance(dragged) > 18 and distance(dragged) % 2 == 0 and model.read_text() == source
     committed = run(tmp, "commit", draft_steps + [drag] + enter_value(2.8, "16.5")
                     + [menu(3.55, "file-save")], 4.1)
     saved = model.read_text()
@@ -130,8 +137,16 @@ with tempfile.TemporaryDirectory() as directory:
                     menu(3.1, "file-save")], 3.55)
     assert absent(cancelled, "model-extrude-distance") and absent(cancelled, "model-item-body")
     assert model.read_text() == source
-    explicit = run(tmp, "cancel-button", draft_steps + [tap(2.2, "model-cancel-extrude")], 2.65)
-    assert absent(explicit, "model-extrude-distance")
+    tabbed = run(tmp, "confirm-tab", typing + [event(2.63, "key", name="Tab")], 3.2)
+    assert absent(tabbed, "model-extrude-distance") and element(tabbed, "model-item-body")
+    outside = [event(2.63, "tap", x=cx + 175, y=cy + 125)]
+    clicked = run(tmp, "confirm-outside", typing + outside, 3.2)
+    assert absent(clicked, "model-extrude-distance") and element(clicked, "model-item-body")
+    invalid_outside = [dict(t=2.1, focus_key="input"), event(2.2, "key", name="a", cmd=True),
+                       event(2.3, "paste", text="-2")] + outside
+    invalid = run(tmp, "reject-outside", draft_steps + invalid_outside, 3.2)
+    assert element(invalid, "model-extrude-status")["text"] == "Enter a positive distance"
+    assert absent(invalid, "model-item-body")
     other = tmp / "other.scadence"
     other.write_text("// scadence-model:1\n")
     switched = run(tmp, "switch-away-from-draft", draft_steps + [drag, menu(2.52, "file-open"),

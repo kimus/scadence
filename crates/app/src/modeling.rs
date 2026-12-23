@@ -21,6 +21,7 @@ pub struct ModelUi {
     workspace: workspace::Workspace,
     solids_open: bool,
     pub snap_disabled: bool,
+    grid_snap_disabled: bool,
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
     pub filleted_bodies: BTreeSet<String>,
@@ -36,6 +37,7 @@ pub struct ModelUi {
     solid_open: Option<model::SolidOperation>,
     keep_removed: bool,
     extrude: Option<extrude::Draft>,
+    extrude_face_hint: Option<String>,
     draft_version: u64,
     placement: Option<placement::Placement>,
     pub viewport_moved: bool,
@@ -407,6 +409,7 @@ pub fn cancel_tools(tab: &mut Tab) -> bool {
     let pick = sketch_faces::cancel(tab);
     let place = tab.model_ui.placement.take().is_some();
     let draft = tab.model_ui.extrude.take().is_some();
+    tab.model_ui.extrude_face_hint = None;
     let workspace = std::mem::take(&mut tab.model_ui.workspace);
     let solids = std::mem::take(&mut tab.model_ui.solids_open);
     let split = std::mem::take(&mut tab.model_ui.split_open);
@@ -683,24 +686,17 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .build(kit, "model-extrude"),
         );
     }
-    if solid_selection::box_face(tab, &model).is_some() {
+    if solid_selection::one_face_selected(tab) {
         dock = dock.child(
             action("Extrude", Glyph::Extrude)
                 .on_press(move |state: &mut State, tx: &mut Tx| {
                     if let Some(tab) = state.tabs.get_mut(id)
                         && let Err(error) = extrude::start_solid(tab, tx)
                     {
-                        tab.model_ui.error = Some(error);
+                        tab.model_ui.extrude_face_hint = Some(error);
                     }
                 })
                 .build(kit, "model-extrude"),
-        );
-    } else if solid_selection::one_face_selected(tab) {
-        dock = dock.child(
-            text("Extrude supports full box faces")
-                .key("model-extrude-face-hint")
-                .font(type_::BODY)
-                .color(tok::theme(true).text_secondary),
         );
     }
     if solids_open {

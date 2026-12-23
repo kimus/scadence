@@ -213,11 +213,26 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
 
 fn step_button(id: TabId, param: &model::Parameter, increase: bool, kit: &Kit) -> El {
     let binding = param.binding.clone();
-    let (action, key) = if increase {
-        ("Increase", "up")
-    } else {
-        ("Decrease", "down")
-    };
+    let key = if increase { "up" } else { "down" };
+    step_control(
+        kit,
+        increase,
+        &param.label,
+        format!("model-parameter-{key}-{}", param.binding),
+        param.stepped(increase).is_none(),
+        move |state: &mut State, tx: &mut Tx| step(state, id, &binding, increase, tx),
+    )
+}
+
+pub(super) fn step_control<M>(
+    kit: &Kit,
+    increase: bool,
+    label: &str,
+    key: String,
+    disabled: bool,
+    on_press: impl rune::IntoPressHandler<M>,
+) -> El {
+    let action = if increase { "Increase" } else { "Decrease" };
     let button = IconButton::from_el_with(move |ink| {
         let mut shape = Shape::new().stroke(vec![[3., 7.], [11., 7.]], 1.4, ink);
         if increase {
@@ -225,14 +240,14 @@ fn step_button(id: TabId, param: &model::Parameter, increase: bool, kit: &Kit) -
         }
         canvas(shape).size(14., 14.).inert()
     })
-    .label(format!("{action} {}", param.label))
+    .label(format!("{action} {label}"))
     .variant(rune_kit_core::IconButtonVariant::Ghost)
     .side(22.)
-    .disabled(param.stepped(increase).is_none())
-    .on_press(move |state: &mut State, tx: &mut Tx| step(state, id, &binding, increase, tx))
+    .disabled(disabled)
+    .on_press(on_press)
     .build(kit)
     .radius(0.)
-    .key(format!("model-parameter-{key}-{}", param.binding));
+    .key(key);
     let divider = col()
         .w(1.)
         .h(14.)

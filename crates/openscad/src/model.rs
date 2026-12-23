@@ -68,6 +68,7 @@ pub enum Geometry {
     SolidExtrude {
         target: String,
         face: BoxFace,
+        sketch_backed: bool,
         distance: Range<usize>,
         mode: SolidExtrudeMode,
     },
@@ -102,7 +103,22 @@ impl Feature {
     pub fn has_box_faces(&self) -> bool {
         matches!(
             self.geometry,
-            Geometry::Box { .. } | Geometry::SolidExtrude { .. }
+            Geometry::Box { .. }
+                | Geometry::SolidExtrude {
+                    sketch_backed: false,
+                    ..
+                }
+        )
+    }
+
+    pub fn has_extrusion_caps(&self) -> bool {
+        matches!(
+            self.geometry,
+            Geometry::Extrude { .. }
+                | Geometry::SolidExtrude {
+                    sketch_backed: true,
+                    ..
+                }
         )
     }
 
@@ -434,12 +450,18 @@ fn is_identifier(s: &str) -> bool {
     ) && !s.starts_with('$')
 }
 
+#[derive(Default)]
+pub(super) struct ResolvedProfiles {
+    pub polygons: BTreeMap<String, String>,
+    pub rectangles: BTreeMap<String, [f64; 4]>,
+}
+
 impl Model {
     pub(super) fn lower_resolved(
         &self,
         source: &str,
         body: &str,
-        profiles: &BTreeMap<String, String>,
+        profiles: &ResolvedProfiles,
     ) -> String {
         self.lower_scad(source, Some(body), profiles)
     }
@@ -508,15 +530,10 @@ impl Model {
     }
 
     pub fn lower(&self, source: &str, body: Option<&str>) -> String {
-        self.lower_scad(source, body, &BTreeMap::new())
+        self.lower_scad(source, body, &ResolvedProfiles::default())
     }
 
-    fn lower_scad(
-        &self,
-        source: &str,
-        body: Option<&str>,
-        profiles: &BTreeMap<String, String>,
-    ) -> String {
+    fn lower_scad(&self, source: &str, body: Option<&str>, profiles: &ResolvedProfiles) -> String {
         let mut lines = vec![String::new(); source.lines().count().max(1)];
         let mut emit = |offset, code: String| {
             lines[super::line(source, offset) - 1].push_str(&code);
@@ -547,18 +564,30 @@ impl Model {
                     face,
                 } => {
                     let [x, y, z] = self.sketch(sketch).unwrap().translation(source);
-                    let profile = if face.is_some() {
-                        profiles.get(&feature.binding).cloned().unwrap_or_default()
-                    } else {
-                        let drawing = self.sketch(sketch).unwrap().single_profile().unwrap();
-                        format!("scadence_profile_{sketch}_{drawing}();")
-                    };
+                    let profile =
+                        self.profile_scad(sketch, &feature.binding, face.is_some(), profiles);
                     format!(
                         "translate([{x},{y},{z}]) linear_extrude(height = {}) {{ {profile} }} ",
                         source[distance.clone()].trim()
                     )
                 }
-                Geometry::SolidExtrude { .. } => box_face::extents(self, source, &feature.binding)
+                Geometry::SolidExtrude {
+                    sketch_backed: true,
+                    ..
+                } => box_face::resolved_extents(
+                    self,
+                    source,
+                    &feature.binding,
+                    Some(&profiles.rectangles),
+                )
+                .map_or_else(
+                    || box_face::emit_cap(self, source, feature, profiles),
+                    |extents| extents.emit(),
+                ),
+                Geometry::SolidExtrude {
+                    sketch_backed: false,
+                    ..
+                } => box_face::extents(self, source, &feature.binding)
                     .expect("validated box face")
                     .emit(),
                 Geometry::Box { at, size } => {
@@ -603,6 +632,21 @@ impl Model {
         }
         lines.push(String::new());
         lines.join("\n")
+    }
+
+    fn profile_scad(
+        &self,
+        sketch: &str,
+        binding: &str,
+        linked: bool,
+        profiles: &ResolvedProfiles,
+    ) -> String {
+        if linked {
+            profiles.polygons.get(binding).cloned().unwrap_or_default()
+        } else {
+            let drawing = self.sketch(sketch).unwrap().single_profile().unwrap();
+            format!("scadence_profile_{sketch}_{drawing}();")
+        }
     }
 
     /// The replacement range and surrounding text for a new modeling statement.

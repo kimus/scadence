@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as directory:
               event(1.19, "key", name="Tab"), event(1.28, "paste", text="20"),
               event(1.37, "key", name="Tab"), event(1.47, "paste", text="30"),
               event(1.58, "key", name="Enter"), tap(1.83, "sketch-exit"),
-              tap(2.08, "model-extrude"), tap(2.48, "model-apply-extrude")]
+              tap(2.08, "model-extrude"), event(2.48, "key", name="Enter")]
     create += property_edit(2.95, "history-distance", "20 / 2") + [tap(3.43, "history-sketch")]
     create += property_edit(3.65, "history-width", "40", blur_to="history-distance") + [tap(4.14, "history-sketch")]
     create += context_click(4.4, "model-item-body") + [tap(4.68, "item-menu-rename")] + field(4.9, "Test Plate")
