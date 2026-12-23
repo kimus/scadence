@@ -403,7 +403,7 @@ impl Compositor<State> for Preview {
             let surface = surface.map(Arc::as_ref);
             let visible = body.is_none_or(|id| {
                 !tab.model_ui.hidden_bodies.contains(id)
-                    && crate::modeling::extrude::replaced_body(tab) != Some(id.as_str())
+                    && !crate::modeling::extrude::replaces_body(tab, id)
             });
             // Draft geometry and ordinary SCAD preview keep their accent; modeling bodies use selection.
             let accented = body.is_none_or(|id| tab.model_ui.is_selected(id));

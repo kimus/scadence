@@ -4,19 +4,23 @@ use super::*;
 pub enum SolidOperation {
     Subtract,
     Intersect,
+    Union,
 }
 
 impl SolidOperation {
     pub const ALL: [Self; 2] = [Self::Subtract, Self::Intersect];
 
     pub fn from_call(call: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|op| op.call() == call)
+        [Self::Subtract, Self::Intersect, Self::Union]
+            .into_iter()
+            .find(|op| op.call() == call)
     }
 
     pub fn call(self) -> &'static str {
         match self {
             Self::Subtract => "subtract",
             Self::Intersect => "intersect",
+            Self::Union => "union",
         }
     }
 
@@ -24,10 +28,14 @@ impl SolidOperation {
         match self {
             Self::Subtract => "Subtract",
             Self::Intersect => "Intersect",
+            Self::Union => "Union",
         }
     }
 
     pub(super) fn scad(self, removed: bool) -> &'static str {
+        if self == Self::Union {
+            return "union";
+        }
         if matches!(self, Self::Intersect) != removed {
             "intersection"
         } else {
@@ -45,12 +53,7 @@ pub(super) fn read_boolean(
     declaration: Range<usize>,
 ) -> Result<(), String> {
     let args = rhs.slice(1..rhs.len()).list("(", ")")?;
-    let form = || {
-        format!(
-            "Expected {}(target, cutter, {{ keepRemoved: true or false }})",
-            op.call()
-        )
-    };
+    let form = || format!("Expected {}(target, otherBody)", op.call());
     let [target, cutter, rest @ ..] = args.as_slice() else {
         return Err(form());
     };
@@ -59,9 +62,13 @@ pub(super) fn read_boolean(
         [options] => options.options()?,
         _ => return Err(form()),
     };
-    if opts.keys().any(|key| *key != "keepRemoved") {
+    if opts.keys().any(|key| match op {
+        SolidOperation::Union => true,
+        SolidOperation::Intersect => !matches!(*key, "keepRemoved" | "keepCutter"),
+        SolidOperation::Subtract => *key != "keepRemoved",
+    }) {
         return Err(format!(
-            "{} supports keepRemoved; set names in view",
+            "Unsupported {} option; set names in view",
             op.label()
         ));
     }
@@ -69,6 +76,11 @@ pub(super) fn read_boolean(
         None | Some("false") => false,
         Some("true") => true,
         _ => return Err("keepRemoved must be true or false".into()),
+    };
+    let keep_cutter = match opts.get("keepCutter").map(|v| v.text()) {
+        Some("false") => false,
+        None | Some("true") => op != SolidOperation::Union,
+        _ => return Err("keepCutter must be true or false".into()),
     };
     if keep_removed != removed.is_some() {
         return Err(if keep_removed {
@@ -109,6 +121,9 @@ pub(super) fn read_boolean(
     }
     let mut body = target.body.clone();
     model.consumed.insert(target_id.into());
+    if !keep_cutter {
+        model.consumed.insert(cutter_id.into());
+    }
     for (binding, removed) in [(result, false)]
         .into_iter()
         .chain(removed.map(|binding| (binding, true)))

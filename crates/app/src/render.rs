@@ -5,7 +5,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use rune::Tx;
-use scadence_openscad::{Rendered, TrackedRender, dependency_path, render_model, render_tracked};
+use scadence_openscad::{
+    Rendered, TrackedRender, dependency_path, render_model_draft, render_tracked,
+};
 use scadence_viewport::Mesh;
 
 use crate::{
@@ -181,6 +183,7 @@ impl Render {
         } else {
             tab.document.edit.text.clone()
         };
+        let probe = draft.and_then(|_| extrude::overlap_probe(tab));
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
         let filleted_bodies = tab.model_ui.filleted_bodies.clone();
@@ -189,7 +192,7 @@ impl Render {
             .name("openrscad-render".into())
             .spawn(move || {
                 let output = if model {
-                    render_model(&source, path.as_deref())
+                    render_model_draft(&source, path.as_deref(), probe.as_deref())
                 } else {
                     render_tracked(&source, path.as_deref(), &overrides)
                 };
@@ -247,6 +250,7 @@ impl PreviewResult {
                 outline,
                 bodies,
                 step_issues,
+                ..
             }) => {
                 self.outline = outline;
                 self.sketch_revision = Some(revision);

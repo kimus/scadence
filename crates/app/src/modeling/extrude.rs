@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use scadence_openscad::{
-    Rendered,
+    Overlap, Rendered,
     model::face::{self, Boundary},
 };
 use scadence_viewport::Mesh;
@@ -22,8 +22,29 @@ enum Input {
         id: String,
         face: crate::solid_mesh::NamedFace,
         edges: Vec<crate::solid_mesh::Segment>,
-        mode: model::SolidExtrudeMode,
+        result_binding: String,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultMode {
+    Separate,
+    Union,
+    Intersect,
+    Subtract,
+}
+
+impl ResultMode {
+    const ALL: [Self; 4] = [Self::Separate, Self::Union, Self::Intersect, Self::Subtract];
+
+    fn operation(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Separate => None,
+            Self::Union => Some(("union", "")),
+            Self::Intersect => Some(("intersect", ", { keepCutter: false }")),
+            Self::Subtract => Some(("subtract", "")),
+        }
+    }
 }
 
 pub struct Draft {
@@ -39,33 +60,59 @@ pub struct Draft {
     distance: Option<f64>,
     mesh: Option<Arc<Mesh>>,
     error: Option<String>,
+    overlaps: Option<Vec<Overlap>>,
+    choice: Option<(String, ResultMode)>,
+    pending_confirmation: bool,
 }
 
 impl Draft {
-    fn separates(&self, distance: f64) -> bool {
-        distance > 0.
-            && matches!(
-                self.input,
-                Input::Solid {
-                    mode: model::SolidExtrudeMode::New,
-                    ..
-                }
-            )
+    fn solid(&self) -> bool {
+        matches!(self.input, Input::Solid { .. })
+    }
+
+    fn result(&self) -> Option<(&Overlap, ResultMode)> {
+        let [neighbor] = self.overlaps.as_deref()? else {
+            return None;
+        };
+        let mode = self
+            .choice
+            .as_ref()
+            .filter(|(id, _)| id == &neighbor.id)
+            .map_or(ResultMode::Union, |(_, mode)| *mode);
+        Some((neighbor, mode))
     }
 
     fn replacement(&self, distance: f64) -> String {
-        let result = if self.separates(distance) {
-            ", result: { mode: \"new\" }"
+        let result = if let (Input::Solid { result_binding, .. }, Some((neighbor, mode))) =
+            (&self.input, self.result())
+            && let Some((op, options)) = mode.operation()
+        {
+            format!(
+                "const {result_binding} = {op}({}, {}{options});\n",
+                self.binding, neighbor.binding
+            )
         } else {
-            ""
+            String::new()
         };
-        format!("{}{distance}{result} }});\n{}", self.prefix, self.suffix)
+        format!("{}{distance} }});\n{result}{}", self.prefix, self.suffix)
     }
 
     fn result_id(&self) -> &str {
         match &self.input {
-            Input::Solid { id, .. } if !self.separates(self.distance.unwrap_or(0.)) => id,
+            Input::Solid { id, .. } => id,
             _ => &self.binding,
+        }
+    }
+
+    fn preview_binding(&self) -> &str {
+        if let Input::Solid { result_binding, .. } = &self.input
+            && self
+                .result()
+                .is_some_and(|(_, mode)| mode.operation().is_some())
+        {
+            result_binding
+        } else {
+            &self.binding
         }
     }
 
@@ -164,22 +211,15 @@ pub(super) fn start_solid(tab: &mut Tab, tx: &mut Tx) -> Result<(), String> {
     let (target, face, edges) = super::solid_selection::extrudable_solid_face(tab, &model)
         .ok_or("This face can’t be extruded. Select a full face of a rectangular solid or a sketch extrusion’s top or bottom cap.")?;
     let selection = format!("{}.face({:?})", target.binding, face.face.name());
+    let [binding, result_binding] = model.next_output_bindings(["body", "overlap"]);
     let site = model.declaration_site(source);
     let input = Input::Solid {
         id: target.body.id.clone(),
         face,
         edges,
-        mode: model::SolidExtrudeMode::Add,
+        result_binding,
     };
-    start_draft(
-        tab,
-        model.next_body(),
-        selection,
-        input,
-        face.center,
-        site,
-        tx,
-    );
+    start_draft(tab, binding, selection, input, face.center, site, tx);
     Ok(())
 }
 
@@ -217,26 +257,33 @@ fn start_draft(
         distance: Some(10.),
         mesh: None,
         error: None,
+        overlaps: None,
+        choice: None,
+        pending_confirmation: false,
     });
     tx.focus_in("model-extrude-distance", "input", false);
 }
 
-fn set_mode(tab: &mut Tab, mode: model::SolidExtrudeMode, tx: &mut Tx) {
-    if current(tab).is_none() {
-        return;
-    }
-    let draft = tab.model_ui.extrude.as_mut().unwrap();
-    let Input::Solid { mode: active, .. } = &mut draft.input else {
+fn set_mode(tab: &mut Tab, mode: ResultMode, tx: &mut Tx) {
+    let Some((neighbor, active)) = current(tab).and_then(Draft::result) else {
         return;
     };
-    if *active != mode {
-        *active = mode;
-        tab.model_ui.draft_version += 1;
-        draft.version = tab.model_ui.draft_version;
-        draft.mesh = None;
-        draft.error = None;
-        tx.wake_after(std::time::Duration::ZERO);
+    if active == mode {
+        return;
     }
+    let id = neighbor.id.clone();
+    let draft = tab.model_ui.extrude.as_mut().unwrap();
+    draft.choice = Some((id, mode));
+    invalidate_preview(draft, &mut tab.model_ui.draft_version);
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
+fn invalidate_preview(draft: &mut Draft, version: &mut u64) {
+    *version += 1;
+    draft.version = *version;
+    draft.mesh = None;
+    draft.error = None;
+    draft.pending_confirmation = false;
 }
 
 fn center(mut points: impl Iterator<Item = [f64; 3]>) -> Option<[f64; 3]> {
@@ -276,15 +323,15 @@ fn accept_distance(tab: &mut Tab) {
     };
     let distance = draft.validated_distance().ok();
     if draft.distance != distance {
-        let changed_result = draft.separates(draft.distance.unwrap_or(0.))
-            != draft.separates(distance.unwrap_or(0.));
-        tab.model_ui.draft_version += 1;
-        draft.version = tab.model_ui.draft_version;
+        let sketch_preview = if !draft.solid() && distance.is_some() {
+            draft.mesh.take()
+        } else {
+            None
+        };
         draft.distance = distance;
-        draft.error = None;
-        if distance.is_none() || changed_result {
-            draft.mesh = None;
-        }
+        draft.overlaps = None;
+        invalidate_preview(draft, &mut tab.model_ui.draft_version);
+        draft.mesh = sketch_preview;
     }
 }
 
@@ -307,28 +354,52 @@ pub fn candidate(tab: &Tab) -> Option<String> {
     Some(source)
 }
 
+pub fn overlap_probe(tab: &Tab) -> Option<String> {
+    let draft = current(tab)?;
+    (draft.solid() && draft.overlaps.is_none()).then(|| draft.result_id().into())
+}
+
 pub fn publish(tab: &mut Tab, version: u64, output: Result<Rendered, String>) {
     if preview_token(tab) != Some(version) {
         return;
     }
     let draft = tab.model_ui.extrude.as_mut().unwrap();
+    let probing = draft.solid() && draft.overlaps.is_none();
     match output.and_then(|out| {
-        if let Some(issue) = out.step_issues.get(&draft.binding) {
+        if let Some(issue) = out.step_issues.get(draft.preview_binding()) {
             return Err(issue.message.clone());
         }
-        out.bodies
+        let mesh = out
+            .bodies
             .into_iter()
             .find(|(id, _)| id == draft.result_id())
             .map(|(_, mesh)| mesh)
-            .ok_or_else(|| "The extrusion produces no solid".into())
+            .ok_or("The extrusion produces no solid")?;
+        Ok((mesh, out.overlaps))
     }) {
-        Ok(mesh) => {
+        Ok((mesh, overlaps)) => {
+            if probing {
+                if !matches!(overlaps.as_slice(), [neighbor] if draft.choice.as_ref().is_some_and(|(id, _)| id == &neighbor.id))
+                {
+                    draft.choice = None;
+                }
+                draft.overlaps = Some(overlaps);
+                if draft
+                    .result()
+                    .is_some_and(|(_, mode)| mode.operation().is_some())
+                {
+                    invalidate_preview(draft, &mut tab.model_ui.draft_version);
+                    return;
+                }
+            }
             draft.mesh = Some(Arc::new(mesh));
             draft.error = None;
+            draft.pending_confirmation = false;
         }
         Err(error) => {
             draft.mesh = None;
             draft.error = Some(error);
+            draft.pending_confirmation = false;
         }
     }
 }
@@ -337,16 +408,15 @@ pub fn mesh(tab: &Tab) -> Option<&Arc<Mesh>> {
     current(tab)?.mesh.as_ref()
 }
 
-pub fn replaced_body(tab: &Tab) -> Option<&str> {
-    let draft = current(tab)?;
-    if draft.mesh.is_some()
-        && !draft.separates(draft.distance.unwrap_or(0.))
-        && let Input::Solid { id, .. } = &draft.input
-    {
-        Some(id)
-    } else {
-        None
-    }
+pub fn replaces_body(tab: &Tab, id: &str) -> bool {
+    current(tab).is_some_and(|draft| {
+        draft.solid()
+            && draft.mesh.is_some()
+            && (draft.result_id() == id
+                || draft.result().is_some_and(|(neighbor, mode)| {
+                    neighbor.id == id && matches!(mode, ResultMode::Union | ResultMode::Intersect)
+                }))
+    })
 }
 
 pub fn commit(tab: &mut Tab) -> bool {
@@ -360,14 +430,19 @@ pub fn commit(tab: &mut Tab) -> bool {
     if draft.error.is_some() {
         return false;
     }
+    if draft.solid() && draft.mesh.is_none() {
+        tab.model_ui.extrude.as_mut().unwrap().pending_confirmation = true;
+        return false;
+    }
     let draft = tab.model_ui.extrude.take().unwrap();
     let text = draft.replacement(distance);
     let edit = &mut tab.document.edit;
     edit.set_selection(draft.range.start, draft.range.end);
     edit.insert_user(&text);
     tab.model_ui.history = true;
-    tab.model_ui.open_features.insert(draft.binding.clone());
-    tab.model_ui.inspected_extrude = Some(draft.binding);
+    let binding = draft.preview_binding().to_owned();
+    tab.model_ui.open_features.insert(binding.clone());
+    tab.model_ui.inspected_extrude = Some(binding);
     true
 }
 
@@ -474,6 +549,76 @@ fn distance_step(tab: &Tab, kit: &Kit, draft: &Draft, increase: bool) -> El {
             }
         },
     )
+}
+
+fn result_group(kit: &Kit, id: crate::tabs::TabId, neighbor: &Overlap, active: ResultMode) -> El {
+    let labels = ["New Body", "Union", "Intersect", "Subtract"];
+    let keys = ["new", "union", "intersect", "subtract"];
+    let mut group = rune_kit_core::SegmentedControl::new(
+        &labels,
+        ResultMode::ALL.iter().position(|m| *m == active),
+    )
+    .key("model-extrude-results")
+    .label("Extrusion result")
+    .icon_only(true)
+    .segment_size(32., 28.)
+    .on_pick(move |state: &mut State, index, tx| {
+        if let Some(tab) = state.tabs.get_mut(id)
+            && let Some(&mode) = ResultMode::ALL.get(index)
+        {
+            set_mode(tab, mode, tx);
+        }
+    });
+    for (i, mode) in ResultMode::ALL.into_iter().enumerate() {
+        group = group
+            .segment_key(i, format!("model-extrude-result-{}", keys[i]))
+            .icon_with(i, move |ink| result_icon(mode, ink));
+    }
+    group = group.help(0, "New Body · keep the resized solid separate");
+    col()
+        .gap(4.)
+        .key("model-extrude-overlap")
+        .child(
+            text(format!("Overlaps {}", neighbor.name))
+                .font(type_::LABEL)
+                .color(kit.c.text_muted)
+                .truncate_fade()
+                .key("model-extrude-neighbor"),
+        )
+        .child(group.build(kit))
+}
+
+fn result_icon(mode: ResultMode, ink: rune::Color) -> El {
+    let left = [[1., 2.], [10., 2.], [10., 11.], [1., 11.]];
+    let right = [[6., 5.], [15., 5.], [15., 14.], [6., 14.]];
+    let shared = [[6., 5.], [10., 5.], [10., 11.], [6., 11.]];
+    let outline = |shape: Shape, path: [[f32; 2]; 4]| {
+        shape.stroke(
+            path.into_iter().chain([path[0]]).collect::<Vec<_>>(),
+            1.,
+            ink,
+        )
+    };
+    let shape = Shape::new();
+    let shape = match mode {
+        ResultMode::Separate => {
+            shape.fill([[3., 3.], [13., 3.], [13., 13.], [3., 13.]].to_vec(), ink)
+        }
+        ResultMode::Union => shape.fill(left.to_vec(), ink).fill(right.to_vec(), ink),
+        ResultMode::Intersect => outline(outline(shape, left), right).fill(shared.to_vec(), ink),
+        ResultMode::Subtract => outline(shape, right).fill(
+            vec![
+                [1., 2.],
+                [10., 2.],
+                [10., 5.],
+                [6., 5.],
+                [6., 11.],
+                [1., 11.],
+            ],
+            ink,
+        ),
+    };
+    canvas(shape).size(16., 16.).inert()
 }
 
 pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
@@ -614,13 +759,8 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         .build(kit)
         .w(134.)
         .key("model-extrude-distance");
-    let solid_mode = match draft.input {
-        Input::Solid { mode, .. } if input_distance(&draft.field).is_none_or(|d| d >= 0.) => {
-            Some(mode)
-        }
-        _ => None,
-    };
-    let max_width = if solid_mode.is_some() { 224. } else { 180. };
+    let result = draft.result();
+    let max_width = if result.is_some() { 224. } else { 180. };
     let panel_x = if tip[0] + 19. + max_width <= size[0] {
         tip[0] + 19.
     } else {
@@ -655,8 +795,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         .pin(
             Some(panel_x),
             Some(
-                (tip[1] - 20.)
-                    .min((size[1] - if solid_mode.is_some() { 132. } else { 100. }).max(0.)),
+                (tip[1] - 20.).min((size[1] - if result.is_some() { 132. } else { 100. }).max(0.)),
             ),
             None,
             None,
@@ -668,31 +807,20 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                     .color(tok::theme(true).text_secondary),
             ),
         )
-        .children(solid_mode.map(|active| {
-            let mut modes = row().gap(4.0);
-            for (mode, key) in [
-                (model::SolidExtrudeMode::Add, "model-extrude-mode-add"),
-                (model::SolidExtrudeMode::New, "model-extrude-mode-new"),
-            ] {
-                modes = modes.child(
-                    Button::new(mode.label())
-                        .pressed(active == mode)
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if let Some(tab) = s.tabs.get_mut(id) {
-                                set_mode(tab, mode, tx);
-                            }
-                        })
-                        .build(kit)
-                        .key(key),
-                );
-            }
-            modes
-        }));
+        .children(result.map(|(neighbor, active)| result_group(kit, id, neighbor, active)));
     let error = if draft.distance.is_none() {
         draft.validated_distance().err()
     } else {
         draft.error.as_deref()
-    };
+    }
+    .or(draft
+        .pending_confirmation
+        .then_some("Wait for the current extrusion preview, then confirm."))
+    .or(draft
+        .overlaps
+        .as_ref()
+        .is_some_and(|bodies| bodies.len() > 1)
+        .then_some("Several bodies overlap. The resize will stay separate."));
     if let Some(error) = error {
         controls = controls.child(
             text(error)
@@ -709,4 +837,63 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
             .children(arrow)
             .child(controls),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_overlap_cannot_replace_the_latest_resize_preview() {
+        let source = "// scadence-model:1\nconst plate = box({ size: [10,10,10] });\nconst neighbor = box({ at: [12,0,0], size: [5,10,10] });\n";
+        let mut tabs = crate::tabs::Tabs::default();
+        tabs.new_untitled();
+        let tab = tabs.active_mut().unwrap();
+        tab.document.edit.replace_text(source);
+        tab.model_ui.draft_version = 1;
+        tab.model_ui.extrude = Some(Draft {
+            base: tab.render_revision(),
+            version: 1,
+            binding: "resized".into(),
+            input: Input::Solid {
+                id: "plate".into(),
+                face: crate::solid_mesh::NamedFace {
+                    face: model::BoxFace::Right,
+                    center: [10., 5., 5.],
+                    thickness: 10.,
+                },
+                edges: vec![],
+                result_binding: "combined".into(),
+            },
+            anchor: [10., 5., 5.],
+            range: source.len()..source.len(),
+            prefix: "const resized = extrude(plate.face(\"right\"), { distance: ".into(),
+            suffix: String::new(),
+            field: TextEdit::new("5"),
+            distance: Some(5.),
+            mesh: None,
+            error: None,
+            overlaps: None,
+            choice: None,
+            pending_confirmation: false,
+        });
+        let older =
+            scadence_openscad::render_model_draft(&candidate(tab).unwrap(), None, Some("plate"))
+                .result;
+        assert_eq!(older.as_ref().unwrap().overlaps.len(), 1);
+        tab.model_ui.extrude.as_mut().unwrap().field = TextEdit::new("2");
+        accept_distance(tab);
+        let newest = preview_token(tab).unwrap();
+        assert!(!commit(tab));
+        publish(tab, 1, older);
+        assert!(current(tab).unwrap().overlaps.is_none() && mesh(tab).is_none());
+        let current_output =
+            scadence_openscad::render_model_draft(&candidate(tab).unwrap(), None, Some("plate"))
+                .result;
+        publish(tab, newest, current_output);
+        assert!(current(tab).unwrap().overlaps.as_ref().unwrap().is_empty());
+        assert!(commit(tab));
+        assert!(tab.document.edit.text.contains("distance: 2"));
+        assert!(!tab.document.edit.text.contains("union("));
+    }
 }

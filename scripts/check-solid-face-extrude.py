@@ -53,7 +53,8 @@ def text(elements, value):
 
 def enter_value(t, value):
     return [dict(t=t, focus_key="input"), event(t + .10, "key", name="a", cmd=True),
-            event(t + .18, "paste", text=value), event(t + .32, "key", name="Enter")]
+            event(t + .18, "paste", text=value), dict(t=t + .29, focus_key="preview-surface"),
+            event(t + .62, "key", name="Enter")]
 
 
 def project(rect, point):
@@ -86,12 +87,11 @@ with tempfile.TemporaryDirectory() as directory:
     arrow = element(draft, "model-extrude-arrow")["rect"]
     assert arrow[2:] == [36., 36.]
     assert arrow[0] + arrow[2]/2 > right[0] and arrow[1] + arrow[3]/2 > right[1]
-    assert element(draft, "model-extrude-mode-add")["label"] == "Add to Body"
-    assert element(draft, "model-extrude-mode-new")["label"] == "New Body"
+    assert absent(draft, "model-extrude-results")
     assert absent(draft, "model-extrude-status")
     assert absent(draft, "model-item-body") and model.read_text() == source
 
-    cancelled = run(tmp, "cancel", draft_steps + [tap(1.55, "model-extrude-mode-new"),
+    cancelled = run(tmp, "cancel", draft_steps + [tap(1.55, "model-extrude-distance-up"),
                     event(1.79, "key", name="Escape"), menu(2.15, "file-save")], 2.65)
     assert absent(cancelled, "model-extrude-distance") and absent(cancelled, "model-item-body")
     assert model.read_text() == source
@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as directory:
                  dx=-14 * (one_mm[0] - right[0]), dy=-14 * (one_mm[1] - right[1]), dur=.28)
     pushed = run(tmp, "pushed-preview", draft_steps + [push], 2.24, "target/solid-face-push.png")
     assert any(e.get("key") == "input" and e.get("text") == "-4" for e in pushed)
-    assert absent(pushed, "model-extrude-mode-new") and model.read_text() == source
+    assert absent(pushed, "model-extrude-results") and model.read_text() == source
     pushed = run(tmp, "pushed-commit", draft_steps + [push, event(2.18, "key", name="Enter"),
                  menu(2.66, "file-save")], 3.15)
     assert 'extrude(plate.face("right"), { distance: -4 });' in model.read_text()
@@ -130,13 +130,6 @@ with tempfile.TemporaryDirectory() as directory:
                    [menu(2.45, "file-save")], 2.95)
     assert element(collapse, "model-extrude-status")["text"] == "Push must leave some thickness"
     assert model.read_text() == source
-
-    separate = run(tmp, "new", draft_steps + [tap(1.55, "model-extrude-mode-new")]
-                   + enter_value(1.8, "4") + [menu(2.65, "file-save")], 3.1)
-    saved = model.read_text()
-    assert 'const body_1 = extrude(plate.face("right"), { distance: 4, result: { mode: "new" } });' in saved
-    assert element(separate, "model-item-plate")["label"] == "Plate"
-    assert element(separate, "model-item-body")["label"] == "Body 02"
 
     model.write_text(source)
     mixed = run(tmp, "mixed", pick + [dict(t=1.2, hold="shift"), click(1.32, top), dict(t=1.5, hold="")], 1.9)
@@ -168,10 +161,5 @@ with tempfile.TemporaryDirectory() as directory:
     run(tmp, "cap-add", cap + enter_value(1.65, "6") + [menu(2.36, "file-save")], 2.85)
     assert 'const body_1 = extrude(plate.face("top"), { distance: 6 });' in model.read_text()
 
-    model.write_text(unsupported)
-    separate_cap = run(tmp, "cap-new", cap + [tap(1.55, "model-extrude-mode-new")]
-                       + enter_value(1.8, "4") + [menu(2.65, "file-save")], 3.1)
-    assert 'extrude(plate.face("top"), { distance: 4, result: { mode: "new" } });' in model.read_text()
-    assert element(separate_cap, "model-item-plate") and element(separate_cap, "model-item-body")
 
-print("Solid-face Extrude: box faces, sketch caps, Add to Body, New Body, resize/reopen, and unsupported-face feedback")
+print("Solid-face Extrude: box faces, sketch caps, signed resize, reopen, and unsupported-face feedback")

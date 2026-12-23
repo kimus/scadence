@@ -22,6 +22,14 @@ pub struct Rendered {
     pub outline: Vec<SketchOutline>,
     pub step_issues: BTreeMap<String, StepIssue>,
     pub bodies: Vec<(String, Mesh)>,
+    pub overlaps: Vec<Overlap>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overlap {
+    pub id: String,
+    pub binding: String,
+    pub name: String,
 }
 
 /// Renders a saved SCAD file in-process; callers should run this off the UI thread.
@@ -76,6 +84,11 @@ pub fn render_tracked(
 }
 
 pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
+    render_model_draft(source, path, None)
+}
+
+/// Optionally probe positive-volume overlap for a current draft body, by stable item id.
+pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>) -> TrackedRender {
     tracked(path, |resolver, directory| {
         let model = model::read(source)?;
         let mut solid = Rendered {
@@ -83,6 +96,7 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
             diagnostics: String::new(),
             outline: Vec::new(),
             bodies: Vec::new(),
+            overlaps: Vec::new(),
             step_issues: BTreeMap::new(),
         };
         let parameters = model.parameter_source(source);
@@ -292,6 +306,7 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
                 let reason = match op {
                     model::SolidOperation::Subtract => "the cutter removes the entire target body",
                     model::SolidOperation::Intersect => "the bodies do not overlap",
+                    model::SolidOperation::Union => "the union has no material",
                 };
                 return Err(format!("{} [{}]: {reason}.", op.label(), feature.binding));
             }
@@ -312,6 +327,9 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
                     }
                     model::SolidOperation::Intersect => {
                         "Intersect: the cutter covers the target; no removed piece."
+                    }
+                    model::SolidOperation::Union => {
+                        unreachable!("Union does not have a removed piece")
                     }
                 });
             }
@@ -335,8 +353,79 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
                 solid.bodies.push((feature.body.id.clone(), result.mesh));
             }
         }
+        if let Some(id) = probe
+            && let Some(target) = model.feature(id)
+            && let Some((_, mesh)) = solid.bodies.iter().find(|(body, _)| body == id)
+        {
+            let target_bounds = mesh_bounds(mesh);
+            let target_volume = mesh_volume(mesh);
+            let modules = model.lower_resolved(source, "", &profiles);
+            for (id, neighbor) in &solid.bodies {
+                let Some(other) = model
+                    .feature(id)
+                    .filter(|f| f.body.id != target.body.id && !f.body.hidden)
+                else {
+                    continue;
+                };
+                let (lo, hi) = mesh_bounds(neighbor);
+                if !(0..3).all(|axis| {
+                    lo[axis].max(target_bounds.0[axis]) < hi[axis].min(target_bounds.1[axis])
+                }) {
+                    continue;
+                }
+                let intersection = format!(
+                    "{modules}\nintersection() {{ scadence_body_{}(); scadence_body_{}(); }}",
+                    target.binding, other.binding
+                );
+                let overlap = render(&intersection, resolver, directory, &[])?;
+                // Ignore numerical dust relative to the smaller usable solid, not to the world units.
+                let tolerance = 1e-8 * target_volume.min(mesh_volume(neighbor));
+                if mesh_volume(&overlap.mesh) > tolerance {
+                    solid.overlaps.push(Overlap {
+                        id: id.clone(),
+                        binding: other.binding.clone(),
+                        name: other.body.name.clone(),
+                    });
+                }
+            }
+        }
         Ok(solid)
     })
+}
+
+fn mesh_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
+    mesh.positions.iter().fold(
+        ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
+        |(lo, hi), p| {
+            (
+                std::array::from_fn(|i| lo[i].min(p[i])),
+                std::array::from_fn(|i| hi[i].max(p[i])),
+            )
+        },
+    )
+}
+
+fn mesh_volume(mesh: &Mesh) -> f64 {
+    let Some(origin) = mesh.positions.first() else {
+        return 0.;
+    };
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|i| {
+                std::array::from_fn::<_, 3, _>(|j| {
+                    f64::from(mesh.positions[i as usize][j]) - f64::from(origin[j])
+                })
+            });
+            (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.
+        })
+        .sum::<f64>()
+        .abs()
 }
 
 #[derive(Debug, PartialEq)]
@@ -490,6 +579,7 @@ fn render(
         outline: Vec::new(),
         step_issues: BTreeMap::new(),
         bodies: Vec::new(),
+        overlaps: Vec::new(),
     })
 }
 
@@ -540,6 +630,72 @@ impl FileResolver for DiskFiles {
 
 #[cfg(test)]
 mod tests {
+    const OVERLAP_BASE: &str = "// scadence-model:1\nconst plate = box({ size: [10,10,10] });\nconst resized = extrude(plate.face(\"right\"), { distance: 5 });\n";
+
+    #[test]
+    fn face_overlap_needs_shared_volume_and_a_visible_neighbor() {
+        let source = format!(
+            r#"{OVERLAP_BASE}
+const touching = box({{ at: [15,0,0], size: [8,10,10] }});
+const beyond = box({{ at: [19,0,0], size: [5,10,10] }});
+const tip = rectangle({{ at: [14.9,9.9], size: [1.2,1.2], cornerRadius: 0.6 }});
+const boundsOnly = extrude(tip, {{ distance: 10 }});
+const hidden = box({{ at: [12,0,0], size: [6,10,10] }});
+view({{ items: {{ hidden: {{ visible: false }} }} }});
+"#
+        );
+        assert!(
+            super::render_model_draft(&source, None, Some("plate"))
+                .result
+                .unwrap()
+                .overlaps
+                .is_empty()
+        );
+
+        let source = format!(
+            "{source}\nconst near = box({{ at: [12,0,0], size: [6,10,10] }});\nconst also = box({{ at: [14,6,0], size: [6,10,10] }});"
+        );
+        let out = super::render_model_draft(&source, None, Some("plate"))
+            .result
+            .unwrap();
+        assert_eq!(
+            out.overlaps
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["near", "also"]
+        );
+    }
+
+    #[test]
+    fn overlap_results_preserve_the_resized_id_and_own_the_right_bodies() {
+        let source =
+            format!("{OVERLAP_BASE}const neighbor = box({{ at: [12,0,0], size: [6,10,10] }});\n");
+        for (result, volume, separate) in [
+            ("", 1500., true),
+            ("const joined = union(resized, neighbor);", 1800., false),
+            (
+                "const common = intersect(resized, neighbor, { keepCutter: false });",
+                300.,
+                false,
+            ),
+            ("const cut = subtract(resized, neighbor);", 1200., true),
+        ] {
+            let out = super::render_model(&format!("{source}{result}"), None)
+                .result
+                .unwrap();
+            let plate = &out.bodies.iter().find(|(id, _)| id == "plate").unwrap().1;
+            assert!(
+                (super::mesh_volume(plate) - volume).abs() < 1e-4,
+                "{result}"
+            );
+            let neighbor = out.bodies.iter().find(|(id, _)| id == "neighbor");
+            assert_eq!(neighbor.is_some(), separate);
+            if let Some((_, mesh)) = neighbor {
+                assert!((super::mesh_volume(mesh) - 600.).abs() < 1e-4);
+            }
+        }
+    }
     use super::*;
 
     #[test]

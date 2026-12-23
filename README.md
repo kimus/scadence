@@ -212,11 +212,16 @@ only change selection, not the model.
 Select any full face of a rectangular solid (created by Box or by extruding
 a rectangle), or a connected top or bottom cap of another sketch extrusion.
 **Extrude** pulls it outward with a positive distance or pushes it inward
-with a negative distance. A push resizes the selected body, keeps its item ID,
-and must leave some thickness. An outward pull can also create a **New Body**.
-On an unsupported face, Extrude shows a hint without changing the model.
-The saved face follows changes to the box or sketch profile. Sketch-region
-extrusion still uses a positive distance and defaults to a new body.
+with a negative distance. It resizes the selected body, keeps its item ID,
+and must leave some thickness. The saved face follows the box or sketch
+profile. Unsupported faces show a hint without changing the model.
+
+When the resized body overlaps exactly one other visible body, choose
+**New Body** (keep the bodies separate), **Union** (default), **Intersect**,
+or **Subtract**. Subtract cuts the resized body without changing its neighbor.
+Touching faces alone don't count, and multiple overlaps leave the resize
+separate. Sketch-region Extrude still uses a positive distance and creates
+a new body.
 
 `view({ items: { body_1: { name: "Plate", visible: false } } });` stores names
 and visibility by item ID, independently of History and geometry. An item is
