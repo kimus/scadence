@@ -156,7 +156,12 @@ fn source_editor(tab: &tabs::Tab, cx: &mut Cx<State>, kit: &Kit) -> El {
         .on_edit_opt(move |state: &mut State| {
             state.tabs.get_mut(id).map(|tab| &mut tab.document.edit)
         })
-        .on_change(files::sync_title);
+        .on_change(move |state: &mut State, tx: &mut Tx| {
+            if let Some(tab) = state.tabs.get_mut(id) {
+                modeling::workspace::discard_draft(tab);
+            }
+            files::sync_title(state, tx);
+        });
     let source = if model {
         source.language("javascript")
     } else if scad {
@@ -344,10 +349,13 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                     .effect(preview::SLOT)
                     .hit()
                     .focusable(true)
+                    .cursor(modeling::workspace::cursor(tab))
                     .pointer_buttons([rune::PointerButton::Secondary])
                     .on_pointer_move_local(move |state: &mut State, p, _| {
                         if let Some(tab) = state.tabs.get_mut(id) {
-                            if modeling::sketch_faces::is_picking(tab) {
+                            if modeling::workspace::active(tab) {
+                                modeling::workspace::hover(tab, [p.x, p.y], [p.w, p.h]);
+                            } else if modeling::sketch_faces::is_picking(tab) {
                                 modeling::sketch_faces::hover(tab, [p.x, p.y], [p.w, p.h]);
                             } else if modeling::placement::active(tab) {
                                 modeling::placement::hover(tab, [p.x, p.y], [p.w, p.h]);
@@ -360,6 +368,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                         if !hover && let Some(tab) = state.tabs.get_mut(id) {
                             modeling::sketch_faces::clear_hover(tab);
                             modeling::placement::clear_hover(tab);
+                            modeling::workspace::clear_hover(tab);
                             modeling::solid_selection::clear_hover(tab);
                         }
                     })
@@ -371,7 +380,12 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                             && !std::mem::take(&mut tab.model_ui.viewport_moved)
                             && let Some(p) = tx.press_point()
                         {
-                            if modeling::sketch_faces::is_picking(tab) {
+                            if modeling::workspace::active(tab) {
+                                tx.focus("preview-surface", false);
+                                if modeling::workspace::click(tab, [p.x, p.y], [p.w, p.h]) {
+                                    files::sync_title(state, tx);
+                                }
+                            } else if modeling::sketch_faces::is_picking(tab) {
                                 modeling::sketch_faces::click(tab, [p.x, p.y], size);
                             } else if modeling::placement::active(tab) {
                                 if modeling::placement::click(tab, [p.x, p.y], size) {
@@ -399,10 +413,8 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                             preview::pan(tab, drag);
                             return;
                         }
-                        if tab.document.is_model() && tab.model_ui.drawing {
-                            if modeling::drag_rectangle(tab, *drag) {
-                                files::sync_title(state, tx);
-                            }
+                        if modeling::workspace::editing(tab) {
+                            tab.model_ui.viewport_moved = drag.dx.hypot(drag.dy) > 3.;
                             return;
                         }
                         let camera = &mut tab.camera;
@@ -449,6 +461,9 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
             )
             .children(modeling::extrude::overlay(tab, kit, size))
             .children(modeling::snapping::overlay(tab, kit, size))
+            .children(modeling::workspace::plane_picker(tab, kit))
+            .children(modeling::workspace::hint(tab, kit))
+            .children(modeling::workspace::dimensions(tab, kit, size))
             .children(modeling::selection_badge(tab, kit))
             .child(preview_log_overlay(state, tab, kit, size[0]))
             .child(customize::overlay(
@@ -466,6 +481,7 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if event.key == rune::Key::Escape {
         return std::mem::take(&mut tab.camera.appearance_open)
             || modeling::parameters::discard(tab)
+            || modeling::workspace::escape(tab, tx)
             || modeling::cancel_tools(tab)
             || modeling::solid_selection::clear(tab);
     }
@@ -476,10 +492,18 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
             tab.document.edit.undo();
         }
         modeling::parameters::discard(tab);
+        modeling::workspace::discard_draft(tab);
         files::sync_title(state, tx);
         return true;
     }
+    if modeling::workspace::key(tab, event, tx) {
+        return true;
+    }
     if event.key == rune::Key::Enter && !tx.key_repeat() {
+        if modeling::workspace::enter_dimension(tab, tx) {
+            files::sync_title(state, tx);
+            return true;
+        }
         if modeling::edge_treatment::apply(state, tx) {
             return true;
         }

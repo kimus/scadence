@@ -76,9 +76,9 @@ with tempfile.TemporaryDirectory() as directory:
     plain = run(tmp, "open", start, 1.15)
     rect = element(plain, "preview-surface")["rect"]
     cx, cy = center(rect)
-    assert element(plain, "model-sketch-line") and absent(plain, "model-split")
+    assert element(plain, "model-sketch") and absent(plain, "model-split")
     code_button = element(plain, "model-code")["rect"]
-    for name in ["model-extrude", "model-sketch-line", "model-pick-faces", "model-box"]:
+    for name in ["model-extrude", "model-sketch", "model-pick-faces", "model-solids"]:
         icon = element(plain, name)["rect"]
         label = element(plain, name + "-label")
         assert icon[2:] == code_button[2:]
@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as directory:
     # An active offset sketch supplies the box plane, even after orbiting in placement mode.
     elevated = source.replace("sketch({ drawings:", "sketch({ plane: plane({ origin: [0,0,4], directions: XY_DIRECTIONS }), drawings:")
     model.write_text(elevated)
-    armed = start + [tap(.7, "model-item-sketch"), tap(.92, "model-box"),
+    armed = start + [tap(.7, "model-item-sketch"), tap(.85, "model-solids"), tap(1., "model-box"),
                      event(1.17, "drag", x=cx + 100, y=cy + 90, dx=25, dy=-12, dur=.24)]
     unplaced = run(tmp, "arm-box", armed + [menu(1.65, "file-save")], 2.1)
     assert absent(unplaced, "model-item-body") and model.read_text() == elevated
@@ -157,17 +157,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert element(placed, "model-item-body")
 
     model.write_text(source)
-    edge_on = run(tmp, "edge-on-box", start + [tap(.85, "model-box"),
+    edge_on = run(tmp, "edge-on-box", start + [tap(.66, "model-solids"), tap(.85, "model-box"),
                   event(1.09, "drag", x=cx + 100, y=cy + 90, dx=0, dy=65, dur=.24),
                   event(1.49, "tap", x=cx, y=cy), menu(1.85, "file-save")], 2.3)
     assert element(edge_on, "model-placement-hint")["text"] == "Orbit to see the placement plane"
     assert absent(edge_on, "model-item-body") and model.read_text() == source
-    first_point = start + [tap(.8, "model-sketch-line"), event(1.1, "tap", x=cx - 30, y=cy)]
+    first_point = start + [tap(.69, "model-item-sketch"), tap(.85, "model-sketch"),
+                           tap(1.02, "model-sketch-line"), event(1.19, "tap", x=cx - 30, y=cy)]
     one_point = run(tmp, "first-line-point", first_point + [menu(1.44, "file-save")], 1.9)
-    assert element(one_point, "model-placement-hint")["text"] == "Pick the line end"
+    assert element(one_point, "sketch-tool-hint")["text"] == "Click the end point."
     assert model.read_text() == source
     line_cancelled = run(tmp, "cancel-line", first_point + [event(1.4, "key", name="Escape"),
-                          event(1.63, "tap", x=cx + 50, y=cy), menu(2.0, "file-save")], 2.35)
-    assert absent(line_cancelled, "model-placement-hint") and model.read_text() == source
+                          event(1.63, "key", name="Escape"), menu(2.0, "file-save")], 2.35)
+    assert absent(line_cancelled, "sketch-tool-hint") and model.read_text() == source
 
 print("Viewport actions: contextual rail, oblique picking, drag/type/commit/cancel, Box placement, and Line cancellation")

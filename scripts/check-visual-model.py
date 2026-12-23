@@ -70,15 +70,18 @@ def has_text(elements, value):
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     model = tmp / "plate.scadence"
-    create = [menu(.15, "file-new"), tap(.55, "model-rectangle"),
-              event(.85, "drag", x=660, y=540, dx=117.6, dy=-176.4, dur=.3),
-              tap(1.58, "model-extrude"), tap(2.05, "model-apply-extrude")]
-    create += property_edit(2.55, "history-distance", "20 / 2") + [tap(3.03, "history-sketch")]
-    create += property_edit(3.25, "history-width", "40", blur_to="history-distance") + [tap(3.74, "history-sketch")]
-    create += context_click(4, "model-item-body") + [tap(4.28, "item-menu-rename")] + field(4.5, "Test Plate")
-    create += [tap(5.05, "model-item-eye-body"), tap(5.28, "model-item-eye-sketch"),
-               menu(5.55, "file-save"), event(5.78, "file-dialog", path=str(model))]
-    hidden = run(tmp, "create", create, 6.45)
+    create = [menu(.15, "file-new"), tap(.45, "model-sketch"), tap(.68, "sketch-plane-xy"),
+              tap(.86, "model-rectangle"), event(1.02, "tap", x=660, y=540),
+              event(1.19, "key", name="Tab"), event(1.28, "paste", text="20"),
+              event(1.37, "key", name="Tab"), event(1.47, "paste", text="30"),
+              event(1.58, "key", name="Enter"), tap(1.83, "sketch-exit"),
+              tap(2.08, "model-extrude"), tap(2.48, "model-apply-extrude")]
+    create += property_edit(2.95, "history-distance", "20 / 2") + [tap(3.43, "history-sketch")]
+    create += property_edit(3.65, "history-width", "40", blur_to="history-distance") + [tap(4.14, "history-sketch")]
+    create += context_click(4.4, "model-item-body") + [tap(4.68, "item-menu-rename")] + field(4.9, "Test Plate")
+    create += [tap(5.45, "model-item-eye-body"), tap(5.68, "model-item-eye-sketch"),
+               menu(5.95, "file-save"), event(6.18, "file-dialog", path=str(model))]
+    hidden = run(tmp, "create", create, 6.85)
     assert by_key(hidden, "model-item-eye-body")["label"] == "Show Test Plate"
     assert by_key(hidden, "model-item-eye-sketch")["label"] == "Show Sketch 01"
     assert not any(e.get("key") == "history-width" for e in hidden)
@@ -87,7 +90,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'view({ items:' in saved
     assert 'body_1: { name: "Test Plate", visible: false }' in saved
     assert 'sketch_1: { visible: false }' in saved
-    assert "size: [40, 30.0]" in saved and "distance: 20 / 2" in saved
+    assert "size: [40, 30]" in saved and "distance: 20 / 2" in saved
     assert "const body_1 = extrude(sketch_1," in saved
     assert "result:" not in saved
     assert saved.index("const body_1 = extrude") < saved.index("view(")
@@ -156,7 +159,7 @@ with tempfile.TemporaryDirectory() as directory:
     multi = tmp / "multi.scadence"
     multi.write_text(Path(".data/example/visual-plate.scadence").read_text())
     start_multi = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(multi))]
-    box = [tap(.75, "model-box"), event(.96, "tap", x=915, y=495),
+    box = [tap(.64, "model-solids"), tap(.79, "model-box"), event(.96, "tap", x=915, y=495),
            tap(1.23, "model-history-toggle"), tap(1.48, "history-body-body_2")]
     box += property_edit(1.65, "history-width-body_2", "18")
     box += context_click(2.2, "model-item-body_2") + [tap(2.48, "item-menu-rename")] + field(2.7, "Fixture")

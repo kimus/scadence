@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rune::tok::{self, type_};
-use rune::{
-    Drag, El, Phase, PointerPress, ScrollSpec, Shape, TextEdit, Tx, canvas, col, row, text,
-};
+use rune::{El, Phase, PointerPress, ScrollSpec, Shape, TextEdit, Tx, canvas, col, row, text};
 use rune_kit_core::{Button, IconButton, Kit, MenuItem, TextInput, context_menu, root};
 use scadence_openscad::model;
 
@@ -16,10 +14,12 @@ pub mod placement;
 pub mod sketch_faces;
 pub mod snapping;
 pub mod solid_selection;
+pub mod workspace;
 
 #[derive(Default)]
 pub struct ModelUi {
-    pub drawing: bool,
+    workspace: workspace::Workspace,
+    solids_open: bool,
     pub snap_disabled: bool,
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
@@ -35,7 +35,6 @@ pub struct ModelUi {
     split_open: bool,
     solid_open: Option<model::SolidOperation>,
     keep_removed: bool,
-    draft: Option<[[f32; 2]; 2]>,
     extrude: Option<extrude::Draft>,
     draft_version: u64,
     placement: Option<placement::Placement>,
@@ -56,54 +55,6 @@ impl ModelUi {
     pub fn is_selected(&self, id: &str) -> bool {
         self.selection.contains_item(id)
     }
-}
-
-pub fn drag_rectangle(tab: &mut Tab, drag: Drag) -> bool {
-    if drag.cancelled || drag.escaped {
-        tab.model_ui.drawing = false;
-        tab.model_ui.draft = None;
-        return false;
-    }
-    let projection = Projection::current(tab, [drag.w, drag.h]);
-    let world = |x, y| {
-        projection
-            .on_plane([x, y], 0.)
-            .expect("rectangle drawing is top-down")
-            .map(|n| (n * 10.0).round() as f32 / 10.0)
-    };
-    let anchor = world(drag.start_x, drag.start_y);
-    let end = world(drag.x, drag.y);
-    let [x, y] = anchor;
-    let [dx, dy] = [end[0] - x, end[1] - y];
-    let [w, h] = [dx.abs(), dy.abs()];
-    tab.model_ui.draft = Some([anchor, end]);
-    if drag.phase != Phase::Up {
-        return false;
-    }
-    tab.model_ui.draft = None;
-    if w < 0.1 || h < 0.1 {
-        return false;
-    }
-    if !model::read(&tab.document.edit.text).is_ok_and(|m| m.sketches.is_empty()) {
-        return false;
-    }
-    tab.model_ui.drawing = false;
-    let direction = if dx < 0.0 || dy < 0.0 {
-        format!(
-            ", direction: [{}, {}]",
-            dx.signum() as i32,
-            dy.signum() as i32
-        )
-    } else {
-        String::new()
-    };
-    append(
-        tab,
-        &format!(
-            "\nconst sketch_1 = rectangle({{ at: [{x:.1}, {y:.1}], size: [{w:.1}, {h:.1}]{direction} }});\n"
-        ),
-    );
-    true
 }
 
 fn append(tab: &mut Tab, source: &str) {
@@ -456,12 +407,19 @@ pub fn cancel_tools(tab: &mut Tab) -> bool {
     let pick = sketch_faces::cancel(tab);
     let place = tab.model_ui.placement.take().is_some();
     let draft = tab.model_ui.extrude.take().is_some();
-    let drawing = std::mem::take(&mut tab.model_ui.drawing);
+    let workspace = std::mem::take(&mut tab.model_ui.workspace);
+    let solids = std::mem::take(&mut tab.model_ui.solids_open);
     let split = std::mem::take(&mut tab.model_ui.split_open);
     let solid = tab.model_ui.solid_open.take().is_some();
-    tab.model_ui.draft = None;
     solid_selection::orbit(tab);
-    edge_treatment::cancel(tab) || pick || place || draft || drawing || split || solid
+    edge_treatment::cancel(tab)
+        || pick
+        || place
+        || draft
+        || !matches!(workspace, workspace::Workspace::Modeling)
+        || solids
+        || split
+        || solid
 }
 
 #[derive(Clone, Copy)]
@@ -630,6 +588,9 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         .pl(4.0)
         .items_start()
         .key("model-action-rail");
+    if workspace::active(tab) {
+        return dock.child(workspace::controls(tab, kit));
+    }
     if placement::active(tab) {
         return dock.child(placement::controls(tab, kit).key("model-placement-controls"));
     }
@@ -640,6 +601,26 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock
             .child(edge_treatment::controls(tab, kit, draft).key("model-edge-treatment-controls"));
     }
+    dock = dock.child(
+        action("Sketch", Glyph::Face)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(tab) = s.tabs.get_mut(id) {
+                    workspace::enter(tab, tx);
+                }
+            })
+            .build(kit, "model-sketch"),
+    );
+    let solids_open = tab.model_ui.solids_open;
+    dock = dock.child(
+        action("Solids", Glyph::Box)
+            .expanded(solids_open)
+            .on_press(move |s: &mut State| {
+                if let Some(tab) = s.tabs.get_mut(id) {
+                    tab.model_ui.solids_open = !solids_open;
+                }
+            })
+            .build(kit, "model-solids"),
+    );
     if solid_selection::idle(tab) && solid_selection::box_edges(tab).is_some() {
         for (kind, glyph, key) in [
             (
@@ -668,34 +649,6 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock.children(
             sketch_faces::controls(tab, kit, sketch).map(|el| el.key("model-picking-controls")),
         );
-    }
-    if model.sketches.is_empty() {
-        let drawing = tab.model_ui.drawing;
-        dock = dock.child(
-            action(
-                if drawing {
-                    "Cancel Rectangle"
-                } else {
-                    "Draw Rectangle"
-                },
-                Glyph::Face,
-            )
-            .on_press(move |state: &mut State| {
-                if let Some(tab) = state.tabs.get_mut(id) {
-                    cancel_tools(tab);
-                    tab.model_ui.drawing = !drawing;
-                }
-            })
-            .build(kit, "model-rectangle"),
-        );
-        if drawing {
-            return dock.child(
-                text("XY plane: drag from the first corner")
-                    .key("model-rectangle-hint")
-                    .font(type_::BODY)
-                    .color(tok::theme(true).text_secondary),
-            );
-        }
     }
     if let Some(sketch) = sketch {
         if sketch.drawings.len() == 1 && sketch.single_profile().is_some() {
@@ -750,22 +703,23 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .color(tok::theme(true).text_secondary),
         );
     }
-    // A selected sketch supplies the plane; without one, place on world XY.
-    let plane = tab
-        .model_ui
-        .selection
-        .single_item()
-        .and_then(|id| model.sketch(id))
-        .map(|s| s.item.id.clone());
-    dock = dock.child(
-        action("Add Box", Glyph::Box)
-            .on_press(move |state: &mut State, tx: &mut Tx| {
-                if let Some(tab) = state.tabs.get_mut(id) {
-                    placement::start(tab, placement::Tool::Box(plane.clone()), tx);
-                }
-            })
-            .build(kit, "model-box"),
-    );
+    if solids_open {
+        let plane = tab
+            .model_ui
+            .selection
+            .single_item()
+            .and_then(|id| model.sketch(id))
+            .map(|s| s.item.id.clone());
+        dock = dock.child(
+            action("Box", Glyph::Box)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(tab) = s.tabs.get_mut(id) {
+                        placement::start(tab, plane.clone(), tx);
+                    }
+                })
+                .build(kit, "model-box"),
+        );
+    }
     if let Some(target) = tab
         .model_ui
         .selection
@@ -980,10 +934,14 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
     let ink = sketch_faces::INK;
     let mut shape = Shape::new();
     for outline in &tab.preview.outline {
-        if tab.model_ui.hidden_sketches.contains(&outline.id) {
+        if tab.model_ui.hidden_sketches.contains(&outline.id)
+            && workspace::id(tab) != Some(outline.id.as_str())
+        {
             continue;
         }
-        let selected = tab.model_ui.is_selected(&outline.id) && !sketch_faces::is_picking(tab);
+        let selected = !workspace::editing(tab)
+            && tab.model_ui.is_selected(&outline.id)
+            && !sketch_faces::is_picking(tab);
         let color = if selected {
             sketch_faces::HIGHLIGHT_INK
         } else {
@@ -1006,21 +964,7 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
             );
         }
     }
-    if let Some([[x, y], [u, v]]) = tab.model_ui.draft {
-        shape = shape.stroke(
-            [
-                [x, y, 0.0],
-                [u, y, 0.0],
-                [u, v, 0.0],
-                [x, v, 0.0],
-                [x, y, 0.0],
-            ]
-            .map(project)
-            .to_vec(),
-            2.0,
-            ink,
-        );
-    }
+    shape = workspace::paint(tab, shape, projection);
     shape = sketch_faces::paint(tab, shape, project);
     shape = placement::paint(tab, shape, projection);
     shape = extrude::paint(tab, shape, projection);

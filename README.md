@@ -77,9 +77,15 @@ the source file. **Reset** restores the source defaults.
 ### Visual modeling preview
 
 Use **File → New** or open [`.data/example/visual-plate.scadence`](.data/example/visual-plate.scadence).
-Choose **Draw Rectangle** and drag from the first corner on XY, then click
-**Extrude**. Open or close the left **Items** drawer from the viewport toolbar.
-Its **Sketches** and **Bodies** groups support right-click actions: Show/Hide,
+Choose **Sketch** and confirm **XY** if prompted. To edit an existing sketch,
+select it in Items before choosing Sketch. Press **L** for Line or **R** for
+Center Rectangle with the viewport focused. Pick the rectangle center, then
+click a corner or use **Tab** to enter width and height and **Return** to commit.
+Tools stay armed for another drawing. **Escape** cancels a draft first, then
+exits sketching. After exiting, select a filled region and choose **Extrude**.
+
+Open or close the left **Items** drawer from the viewport toolbar. Its
+**Sketches** and **Bodies** groups support right-click actions: Show/Hide,
 Rename, and Delete. Hover an item to reveal its eye icon. Hidden items are
 dimmed, and saving the `.scadence` file remembers their visibility without
 changing the model.
@@ -90,9 +96,8 @@ editable source;
 change top-level parameters there (for example `const height = 30;` when the
 extrusion uses `height / 2`). Save the model as one `.scadence` file.
 
-Scadence Script supports one rectangle sketch and multiple independent bodies.
-Use `extrude(sketch, { distance, result: { mode: "new" } })` or **Add Box** to
-create a solid. Open [the plate-and-fixture example](.data/example/plate-and-fixture.scadence)
+Scadence Script supports multiple sketches and independent bodies.
+Use `extrude(sketch, { distance })` or **Solids → Box** to create a solid. Open [the plate-and-fixture example](.data/example/plate-and-fixture.scadence)
 to try two bodies. Rename and visibility are item settings, not step properties.
 
 Select a body in Items and choose **Split**. Use **World XY Plane** or the
@@ -128,8 +133,10 @@ Ordinary constants and derived expressions stay in Code. The pegboard is a
 simplified example, not a migration of the detailed OpenSCAD model.
 
 **Snap** (the magnet in the viewport toolbar) starts on for each model tab.
-The active sketch shows hollow rings for endpoints and corners, pink squares
-for midpoints, filled blue dots for centers, and crosses for intersections.
+In Sketch mode, the active sketch shows hollow rings for endpoints and corners,
+purple squares for edge midpoints, blue dots for centers, crosses for
+intersections, and a green mark for the local origin. These markers disappear
+when you exit sketching.
 When drawing a **Line**, hover a marker to see its type, then click to snap.
 Linked points follow their source geometry; a crossing marked **Intersection
 (fixed)** is stored as a coordinate because its edge pair crosses more than
@@ -144,10 +151,10 @@ sketch, choose **Extrude**, then drag the arrow or type the distance in millimet
 from a particular sketch.
 Press Enter or **Apply** to commit; Escape cancels the draft.
 
-**Add Box** waits for a click to place its base corner on the active sketch
-plane (world XY when no sketch is selected). **Draw Line** waits for two points
-on the sketch, with snapping and a preview. Picking a point doesn't rotate the
-view, and cancelling leaves the source unchanged.
+**Solids → Box** waits for a click to place its base corner on the selected
+sketch's plane (world XY when no sketch is selected). **Line** in Sketch mode
+waits for two points, with snapping and a preview. Picking a point doesn't
+rotate the view, and canceling a draft leaves the source unchanged.
 
 Extrude selections follow sketch dimensions. If a boundary is removed, History
 offers **Reselect Face** on the affected Extrude; the sketch and independent

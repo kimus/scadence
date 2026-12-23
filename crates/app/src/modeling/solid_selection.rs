@@ -193,7 +193,7 @@ fn current(tab: &Tab) -> bool {
 
 pub fn idle(tab: &Tab) -> bool {
     current(tab)
-        && !tab.model_ui.drawing
+        && !workspace::active(tab)
         && tab.model_ui.menu.is_none()
         && !tab.model_ui.split_open
         && tab.model_ui.solid_open.is_none()
@@ -464,26 +464,6 @@ fn extrudable_sketch(tab: &Tab) -> Option<&str> {
     (!tab.model_ui.hidden_sketches.contains(id)
         && selection.regions.last().is_some_and(|(last, _)| last == id))
     .then_some(id)
-}
-
-pub(super) fn snap_sketch(tab: &Tab) -> Option<&str> {
-    let selection = &tab.model_ui.selection;
-    selection
-        .sketch
-        .as_deref()
-        .or_else(|| extrudable_sketch(tab))
-        .or_else(|| {
-            if !selection.is_empty() {
-                return None;
-            }
-            let mut visible = tab
-                .preview
-                .outline
-                .iter()
-                .filter(|outline| !tab.model_ui.hidden_sketches.contains(&outline.id));
-            let first = visible.next()?;
-            visible.next().is_none().then_some(first.id.as_str())
-        })
 }
 
 pub(super) fn can_extrude_regions(tab: &Tab) -> bool {

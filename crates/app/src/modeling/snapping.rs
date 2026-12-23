@@ -35,7 +35,7 @@ pub(super) fn pick(
 fn marker(shape: Shape, [x, y]: [f32; 2], kind: SnapKind, hover: bool) -> Shape {
     let r = if hover { 4.5 } else { 2.8 };
     let ink = match kind {
-        SnapKind::Midpoint => rune::Color::srgb(if hover { 0xffc7e4 } else { 0xd887b2 }),
+        SnapKind::Midpoint => rune::Color::srgb(if hover { 0xe6c6ff } else { 0xb48de9 }),
         SnapKind::Intersection | SnapKind::FixedIntersection => {
             rune::Color::srgb(if hover { 0xffdf9a } else { 0xd1ae76 })
         }
@@ -71,23 +71,26 @@ fn marker(shape: Shape, [x, y]: [f32; 2], kind: SnapKind, hover: bool) -> Shape 
 }
 
 pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
-    if tab.model_ui.snap_disabled || tab.model_ui.drawing {
+    if tab.model_ui.snap_disabled || !workspace::editing(tab) {
         return None;
     }
-    let (id, hover) = match placement::line(tab) {
-        Some((id, hover)) => (id, hover),
-        None if placement::active(tab) => return None,
-        None => (solid_selection::snap_sketch(tab)?, None),
-    };
-    if tab.model_ui.hidden_sketches.contains(id) {
-        return None;
-    }
-    let outline = sketch_faces::outline(tab, id)?;
+    let hover = workspace::snap_hover(tab);
+    let origin = workspace::origin(tab);
+    let outline = workspace::id(tab).and_then(|id| sketch_faces::outline(tab, id));
     let projection = Projection::current(tab, size);
     let mut shape = Shape::new();
     let in_view = |[x, y]: [f32; 2]| (0. ..=size[0]).contains(&x) && (0. ..=size[1]).contains(&y);
-    for (site, world) in sites(outline) {
-        if projection.segment([world; 2]).is_none()
+    let [x, y] = projection.screen(origin);
+    if in_view([x, y]) {
+        let r = 4.;
+        shape = shape.fill(
+            vec![[x - r, y], [x, y - r], [x + r, y], [x, y + r]],
+            rune::Color::srgb(0x49d584),
+        );
+    }
+    for (site, world) in outline.into_iter().flat_map(sites) {
+        if (world[0] - origin[0]).hypot(world[1] - origin[1]) < 1e-8
+            || projection.segment([world; 2]).is_none()
             || hover.is_some_and(|(point, _)| point == world)
         {
             continue;

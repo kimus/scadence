@@ -84,34 +84,18 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, sketch: Option<&model::Sketch>) -> 
         );
     }
     let sketch = sketch?;
-    let name = sketch.item.id.clone();
-    let pick_name = name.clone();
+    let pick_name = sketch.item.id.clone();
     Some(
-        col()
-            .gap(4.)
-            .child(
-                action("Draw Line", Glyph::Line)
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = state.tabs.get_mut(id) {
-                            super::placement::start(
-                                tab,
-                                super::placement::Tool::Line(name.clone()),
-                                tx,
-                            );
-                        }
-                    })
-                    .build(kit, "model-sketch-line"),
-            )
-            .child(
-                action("Select Faces", Glyph::Face)
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = state.tabs.get_mut(id) {
-                            begin(tab, &pick_name, None);
-                            tx.focus("preview-surface", false);
-                        }
-                    })
-                    .build(kit, "model-pick-faces"),
-            ),
+        col().gap(4.).child(
+            action("Select Faces", Glyph::Face)
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    if let Some(tab) = state.tabs.get_mut(id) {
+                        begin(tab, &pick_name, None);
+                        tx.focus("preview-surface", false);
+                    }
+                })
+                .build(kit, "model-pick-faces"),
+        ),
     )
 }
 
@@ -231,24 +215,33 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2]) {
 pub fn is_picking(tab: &Tab) -> bool {
     tab.model_ui.pick.is_some()
 }
-pub(super) fn add_line(tab: &mut Tab, id: &str, from: &str, to: &str) -> bool {
-    let edit = &mut tab.document.edit;
-    let Ok(model) = model::read(&edit.text) else {
-        return false;
-    };
-    let Some(sketch) = model.sketch(id) else {
-        return false;
-    };
-    let key = (1..)
-        .map(|n| format!("line_{n}"))
-        .find(|key| !sketch.keys.contains(key) && !edit.text.contains(&format!("\\\"{key}.")))
-        .unwrap();
-    let line = format!(", {key}: line({{ from: {from}, to: {to} }})");
-    let (range, replacement) =
-        keyed_edit(sketch, &edit.text, Some(&line)).expect("appending a drawing edits source");
-    edit.set_selection(range.start, range.end);
-    edit.insert_user(&replacement);
-    true
+pub(super) fn add_drawing(
+    tab: &mut Tab,
+    id: Option<&str>,
+    prefix: &str,
+    drawing: &str,
+) -> Option<String> {
+    let source = &tab.document.edit.text;
+    let model = model::read(source).ok()?;
+    if let Some(sketch) = id.and_then(|id| model.sketch(id)) {
+        let id = sketch.item.id.clone();
+        let key = (1..)
+            .map(|n| format!("{prefix}_{n}"))
+            .find(|key| !sketch.keys.contains(key) && !source.contains(&format!("\\\"{key}.")))?;
+        let extra = format!(", {key}: {drawing}");
+        let (range, replacement) = keyed_edit(sketch, source, Some(&extra))?;
+        let edit = &mut tab.document.edit;
+        edit.set_selection(range.start, range.end);
+        edit.insert_user(&replacement);
+        Some(id)
+    } else {
+        let [id, _] = model.next_output_bindings(["sketch", "sketch"]);
+        append(
+            tab,
+            &format!("\nconst {id} = sketch({{ drawings: {{ {prefix}_1: {drawing} }} }});\n"),
+        );
+        Some(id)
+    }
 }
 
 pub(super) const INK: rune::Color = rune::Color {
@@ -266,7 +259,7 @@ pub(super) const HIGHLIGHT_INK: rune::Color = rune::Color {
 };
 
 pub fn fill_level(tab: &Tab, sketch: &str, face: usize) -> Option<u32> {
-    if tab.model_ui.hidden_sketches.contains(sketch) {
+    if workspace::id(tab) == Some(sketch) || tab.model_ui.hidden_sketches.contains(sketch) {
         return None;
     }
     match tab
@@ -284,6 +277,9 @@ pub fn fill_level(tab: &Tab, sketch: &str, face: usize) -> Option<u32> {
 }
 
 pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [f32; 2]) -> Shape {
+    if workspace::editing(tab) {
+        return shape;
+    }
     if let Some(pick) = &tab.model_ui.pick {
         if pick.revision == tab.document.revision()
             && let Some(outline) = outline(tab, &pick.sketch)

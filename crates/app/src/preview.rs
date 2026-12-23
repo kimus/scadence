@@ -53,6 +53,25 @@ impl Default for Camera {
     }
 }
 
+pub fn faces_xy(tab: &crate::tabs::Tab) -> bool {
+    (tab.camera.pitch.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-5
+}
+
+pub fn face_xy(tab: &mut crate::tabs::Tab, existing: bool, origin: [f64; 3]) {
+    let aligned = faces_xy(tab);
+    let camera = &mut tab.camera;
+    if !aligned {
+        camera.yaw = 0.;
+        camera.pitch = -std::f32::consts::FRAC_PI_2;
+    }
+    camera.field_of_view = 0.;
+    let frame = camera.framing.get_or_insert(Framing::SKETCH);
+    if !existing {
+        frame.center = origin;
+        camera.pan = [0.; 3];
+    }
+}
+
 fn perspective_strength(degrees: f32, zoom: f32) -> f32 {
     // Dolly back below Fit; zoom in by magnifying so the eye cannot enter the model.
     0.84 * (degrees.clamp(0., 90.).to_radians() * 0.5).tan() * zoom.min(1.)
@@ -97,27 +116,12 @@ impl Projection {
 
     pub fn current(tab: &crate::tabs::Tab, size: [f32; 2]) -> Self {
         let camera = &tab.camera;
-        let (mut frame, yaw, pitch, zoom) = if tab.model_ui.drawing {
-            (Framing::SKETCH, 0., -std::f32::consts::FRAC_PI_2, 1.)
-        } else {
-            (
-                camera.framing.unwrap_or(Framing::SKETCH),
-                camera.yaw,
-                camera.pitch,
-                camera.zoom,
-            )
-        };
+        let mut frame = camera.framing.unwrap_or(Framing::SKETCH);
         for (center, offset) in frame.center.iter_mut().zip(camera.pan) {
             *center += offset;
         }
-        Self::new(frame, yaw, pitch, zoom, size).with_angle(
-            if tab.model_ui.drawing {
-                0.
-            } else {
-                camera.field_of_view
-            },
-            zoom,
-        )
+        Self::new(frame, camera.yaw, camera.pitch, camera.zoom, size)
+            .with_angle(camera.field_of_view, camera.zoom)
     }
 
     fn pan_delta(self, [dx, dy]: [f32; 2]) -> [f64; 3] {
@@ -325,7 +329,6 @@ impl Compositor<State> for Preview {
             return;
         };
         let visual = tab.document.is_model();
-        let drawing = visual && tab.model_ui.drawing;
         let Camera {
             yaw,
             pitch,
@@ -335,11 +338,6 @@ impl Compositor<State> for Preview {
             field_of_view,
             ..
         } = tab.camera;
-        let (yaw, pitch, zoom) = if drawing {
-            (0.0, -std::f32::consts::FRAC_PI_2, 1.0)
-        } else {
-            (yaw, pitch, zoom)
-        };
         let [_, _, width, height] = frame
             .rt
             .presented("preview-surface")
@@ -359,24 +357,20 @@ impl Compositor<State> for Preview {
                 &scene.blit_layout,
             );
         }
-        let framing = if drawing {
-            Framing::SKETCH
-        } else {
-            framing
-                .or_else(|| {
-                    tab.preview.latest.as_ref().map(|(_, mesh)| {
-                        self.models
-                            .first()
-                            .filter(|current| Arc::ptr_eq(&current.mesh, mesh))
-                            .map_or_else(|| bounds(mesh), |current| current.framing)
-                    })
+        let framing = framing
+            .or_else(|| {
+                tab.preview.latest.as_ref().map(|(_, mesh)| {
+                    self.models
+                        .first()
+                        .filter(|current| Arc::ptr_eq(&current.mesh, mesh))
+                        .map_or_else(|| bounds(mesh), |current| current.framing)
                 })
-                .unwrap_or(if visual {
-                    Framing::SKETCH
-                } else {
-                    Framing::EMPTY_SOLID
-                })
-        };
+            })
+            .unwrap_or(if visual {
+                Framing::SKETCH
+            } else {
+                Framing::EMPTY_SOLID
+            });
         let drawables = tab
             .preview
             .bodies
@@ -400,11 +394,10 @@ impl Compositor<State> for Preview {
             let surface = body.and_then(|id| tab.preview.solids.get(id));
             surfaces.push(surface.cloned());
             let surface = surface.map(Arc::as_ref);
-            let visible = !drawing
-                && body.is_none_or(|id| {
-                    !tab.model_ui.hidden_bodies.contains(id)
-                        && crate::modeling::extrude::replaced_body(tab) != Some(id.as_str())
-                });
+            let visible = body.is_none_or(|id| {
+                !tab.model_ui.hidden_bodies.contains(id)
+                    && crate::modeling::extrude::replaced_body(tab) != Some(id.as_str())
+            });
             // Draft geometry and ordinary SCAD preview keep their accent; modeling bodies use selection.
             let accented = body.is_none_or(|id| tab.model_ui.is_selected(id));
             if let Some(current) = self.models.get_mut(count) {
@@ -445,7 +438,7 @@ impl Compositor<State> for Preview {
             count += 1;
         }
         self.models.truncate(count);
-        if let Some(revision) = tab.preview.sketch_revision.filter(|_| visual && !drawing) {
+        if let Some(revision) = tab.preview.sketch_revision.filter(|_| visual) {
             if self
                 .sketches
                 .as_ref()
@@ -484,11 +477,7 @@ impl Compositor<State> for Preview {
         let pan = pan.map(|offset| (offset / radius) as f32);
         let step = grid_step(radius, zoom);
         let axis_length = (3.4 / zoom).max(4.0);
-        let perspective = if drawing {
-            0.
-        } else {
-            perspective_strength(field_of_view, zoom)
-        };
+        let perspective = perspective_strength(field_of_view, zoom);
         frame.queue.write_buffer(
             &scene.camera,
             0,

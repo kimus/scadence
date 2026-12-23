@@ -70,14 +70,15 @@ with tempfile.TemporaryDirectory() as directory:
     sketch.write_text('// scadence-model:1\nconst layout = sketch({ drawings: { outline: rectangle({ at: [-20,-10], size: [40,20] }) } });\n')
     start_sketch = open_model(sketch)
     frame = (0, 0, 0)
-    a = project(rect, [-20, 0, 0], frame, 50, fov=50)
+    a = project(rect, [-20, 0, 0], frame, 50, pitch=-math.pi / 2, yaw=0)
     b = project(rect, [0, 0, 0], frame, 50, fov=50)
-    c = project(rect, [25, 16, 0], frame, 50, fov=50)
+    c = project(rect, [25, 16, 0], frame, 50, pitch=-math.pi / 2, yaw=0)
     region = run(tmp, "perspective-region", start_sketch + appearance() + [click(2.13, b)], 2.51)
     assert selection(region) == "1 sketch region" and item(region, "model-extrude")
-    placed = run(tmp, "perspective-line", start_sketch + appearance() + [tap(2.09, "model-sketch-line"),
-                 click(2.43, a), click(2.74, c), dict(t=3.12, menu="file-save")], 3.50)
-    assert absent(placed, "model-placement-hint")
+    placed = run(tmp, "line-after-perspective", start_sketch + appearance() + [
+                 tap(2.09, "model-item-sketch"), tap(2.30, "model-sketch"), tap(2.48, "model-sketch-line"),
+                 click(2.67, a), click(2.90, c), tap(3.20, "sketch-exit"), dict(t=3.42, menu="file-save")], 3.85)
+    assert absent(placed, "sketch-tool-hint")
     code = sketch.read_text()
     assert 'from: { edge: "outline.left", t: 0.5 }' in code, code
     assert 'to: [25,16]' in code, code
