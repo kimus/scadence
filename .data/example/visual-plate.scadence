@@ -1,0 +1,16 @@
+// scadence-model:1
+const height = 20;
+
+const sketch_1 = rectangle({
+    at: [2, 3],
+    size: [20, 30],
+});
+
+const body_1 = extrude(sketch_1, {
+    distance: height / 2,
+    result: { mode: "new" },
+});
+
+view({
+    items: { sketch_1: { name: "Base profile" }, body_1: { name: "Base plate" } },
+});

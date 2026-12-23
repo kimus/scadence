@@ -1,0 +1,18 @@
+[package]
+name = "scadence-openscad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openrscad-syntax = { git = "https://github.com/matthova/openrscad", rev = "1a45bd33f2886c32bda32fe6e8358a67ab03f5ef" }
+openrscad-eval = { git = "https://github.com/matthova/openrscad", rev = "1a45bd33f2886c32bda32fe6e8358a67ab03f5ef" }
+openrscad-ir = { git = "https://github.com/matthova/openrscad", rev = "1a45bd33f2886c32bda32fe6e8358a67ab03f5ef" }
+openrscad-geom = { git = "https://github.com/matthova/openrscad", rev = "1a45bd33f2886c32bda32fe6e8358a67ab03f5ef" }
+scadence-viewport.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+

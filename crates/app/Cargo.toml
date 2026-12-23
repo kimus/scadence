@@ -1,0 +1,18 @@
+[package]
+name = "scadence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck = "1"
+rune = { workspace = true, features = ["native-file-dialog"] }
+rune-gpu.workspace = true
+rune-kit-core = { workspace = true, features = ["shell-layout", "menu"] }
+scadence-language.workspace = true
+scadence-openscad.workspace = true
+scadence-viewport.workspace = true
+scadence-workspace.workspace = true
+tempfile = "3"
+

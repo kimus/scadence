@@ -1,0 +1,830 @@
+//! View-only topology: weld for adjacency, keep the evaluated mesh unchanged.
+use std::{collections::BTreeMap, ops::Range};
+
+use scadence_openscad::model::{BoxEdge, BoxFace};
+use scadence_viewport::Mesh;
+
+mod cylinders;
+
+pub type Point = [f64; 3];
+pub type Segment = [[f32; 3]; 2];
+
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceEdge {
+    pub segment: Segment,
+    pub normals: [[f32; 3]; 2],
+}
+
+#[derive(Debug)]
+pub struct Geometry {
+    pub order: Vec<usize>,
+    pub edges: Vec<SurfaceEdge>,
+    pub feature_edges: Range<u32>,
+    pub patches: Vec<Patch>,
+    pub smooth_normals: Option<Vec<[[f32; 3]; 3]>>,
+    bounds: Option<Bounds>,
+    tolerance: f64,
+    triangle_patch: Vec<Option<usize>>,
+    triangles: Vec<Triangle>,
+    index: Vec<usize>,
+    nodes: Vec<Node>,
+}
+
+#[derive(Debug)]
+pub struct Patch {
+    pub vertices: Range<u32>,
+    pub edges: Range<u32>,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NamedFace {
+    pub face: BoxFace,
+    pub center: Point,
+    pub corners: [Point; 4],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Ray {
+    pub origin: Point,
+    pub direction: Point,
+    pub minimum: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Triangle {
+    points: [Point; 3],
+    normal: Point,
+    bounds: Bounds,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    lo: Point,
+    hi: Point,
+}
+
+#[derive(Debug)]
+struct Node {
+    bounds: Bounds,
+    range: Range<usize>,
+    split: Option<[usize; 2]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub depth: f64,
+    pub patch: Option<usize>,
+}
+
+const SMOOTH_COS: f64 = 0.94; // Ignore shallow seams on tessellated smooth surfaces.
+
+fn sub(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn cross([a, b, c]: Point, [x, y, z]: Point) -> Point {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+impl Bounds {
+    fn point(p: Point) -> Self {
+        Self { lo: p, hi: p }
+    }
+
+    fn include(self, other: Self) -> Self {
+        Self {
+            lo: std::array::from_fn(|i| self.lo[i].min(other.lo[i])),
+            hi: std::array::from_fn(|i| self.hi[i].max(other.hi[i])),
+        }
+    }
+
+    fn hits(self, ray: Ray, nearest: f64) -> bool {
+        let mut start = ray.minimum;
+        let mut end = nearest;
+        for i in 0..3 {
+            let o = ray.origin[i];
+            let d = ray.direction[i];
+            // Include boundary hits without treating a ray parallel to a slab as a division.
+            let lo = self.lo[i] - 1e-8;
+            let hi = self.hi[i] + 1e-8;
+            if d.abs() < 1e-14 {
+                if o < lo || o > hi {
+                    return false;
+                }
+            } else {
+                let a = (lo - o) / d;
+                let b = (hi - o) / d;
+                start = start.max(a.min(b));
+                end = end.min(a.max(b));
+                if end < start {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Triangle {
+    fn new(points: [Point; 3]) -> Self {
+        let [a, b, c] = points;
+        let normal = cross(sub(b, a), sub(c, a));
+        let n = dot(normal, normal).sqrt();
+        Self {
+            points,
+            normal: if n > 0. {
+                normal.map(|v| v / n)
+            } else {
+                [0.; 3]
+            },
+            bounds: Bounds::point(a)
+                .include(Bounds::point(b))
+                .include(Bounds::point(c)),
+        }
+    }
+
+    fn depth(self, ray: Ray) -> Option<f64> {
+        let [a, b, c] = self.points;
+        let ab = sub(b, a);
+        let ac = sub(c, a);
+        let p = cross(ray.direction, ac);
+        let det = dot(ab, p);
+        if det.abs() < 1e-14 {
+            return None;
+        }
+        let t = sub(ray.origin, a);
+        let u = dot(t, p) / det;
+        if !(-1e-9..=1. + 1e-9).contains(&u) {
+            return None;
+        }
+        let q = cross(t, ab);
+        let v = dot(ray.direction, q) / det;
+        (v >= -1e-9 && u + v <= 1. + 1e-9).then(|| dot(ac, q) / det)
+    }
+}
+
+fn root(parents: &mut [usize], mut i: usize) -> usize {
+    while parents[i] != i {
+        parents[i] = parents[parents[i]];
+        i = parents[i];
+    }
+    i
+}
+
+struct Weld {
+    tolerance: f64,
+    buckets: BTreeMap<[i64; 3], Vec<usize>>,
+    points: Vec<[f32; 3]>,
+}
+
+impl Weld {
+    fn insert(&mut self, p: [f32; 3]) -> usize {
+        let exact = p.map(f64::from);
+        let cell = exact.map(|n| (n / self.tolerance).floor() as i64);
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let neighbor = [
+                        cell[0].saturating_add(x),
+                        cell[1].saturating_add(y),
+                        cell[2].saturating_add(z),
+                    ];
+                    if let Some(&i) = self.buckets.get(&neighbor).and_then(|entries| {
+                        entries.iter().find(|&&i| {
+                            let delta = sub(exact, self.points[i].map(f64::from));
+                            dot(delta, delta) <= self.tolerance * self.tolerance
+                        })
+                    }) {
+                        return i;
+                    }
+                }
+            }
+        }
+        let i = self.points.len();
+        self.points.push(p);
+        self.buckets.entry(cell).or_default().push(i);
+        i
+    }
+}
+
+fn smooth_normals(
+    triangles: &[Triangle],
+    planar: &[usize],
+    adjacency: &BTreeMap<[usize; 2], Vec<usize>>,
+    welded: &[usize],
+    indices: &[u32],
+) -> Option<Vec<[[f32; 3]; 3]>> {
+    let shallow = |a: usize, b: usize| dot(triangles[a].normal, triangles[b].normal) >= SMOOTH_COS;
+    if !adjacency
+        .values()
+        .any(|faces| matches!(faces.as_slice(), &[a, b] if planar[a] != planar[b] && shallow(a,b)))
+    {
+        return None;
+    }
+    let mut parents: Vec<_> = (0..indices.len()).collect();
+    for (&edge, faces) in adjacency {
+        let &[a, b] = faces.as_slice() else {
+            continue;
+        };
+        if !shallow(a, b) {
+            continue;
+        }
+        for vertex in edge {
+            let corner = |face| {
+                (0..3)
+                    .find(|j| welded[indices[face * 3 + j] as usize] == vertex)
+                    .unwrap()
+            };
+            let a = root(&mut parents, a * 3 + corner(a));
+            let b = root(&mut parents, b * 3 + corner(b));
+            if a != b {
+                parents[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut sums = vec![[0.; 3]; indices.len()];
+    for (i, triangle) in triangles.iter().enumerate() {
+        for j in 0..3 {
+            let a = sub(triangle.points[(j + 1) % 3], triangle.points[j]);
+            let b = sub(triangle.points[(j + 2) % 3], triangle.points[j]);
+            let perpendicular = cross(a, b);
+            let angle = dot(perpendicular, perpendicular).sqrt().atan2(dot(a, b));
+            let sum = &mut sums[root(&mut parents, i * 3 + j)];
+            for (n, normal) in sum.iter_mut().zip(triangle.normal) {
+                *n += normal * angle;
+            }
+        }
+    }
+    Some(
+        triangles
+            .iter()
+            .enumerate()
+            .map(|(i, triangle)| {
+                std::array::from_fn(|j| {
+                    let sum = sums[root(&mut parents, i * 3 + j)];
+                    let len = dot(sum, sum).sqrt();
+                    if len > 0. {
+                        sum.map(|n| (n / len) as f32)
+                    } else {
+                        triangle.normal.map(|n| n as f32)
+                    }
+                })
+            })
+            .collect(),
+    )
+}
+
+fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> bool {
+    bounds.is_some_and(|b| {
+        BoxFace::ALL.into_iter().any(|face| {
+            let (axis, sign) = face.orientation();
+            let plane = if sign < 0 { b.lo[axis] } else { b.hi[axis] };
+            dot(triangle.normal, face.normal().map(f64::from)) > 1. - 1e-10
+                && (triangle.points[0][axis] - plane).abs() <= tolerance
+        })
+    })
+}
+
+impl Geometry {
+    pub fn new(mesh: &Mesh, filleted_box: bool) -> Self {
+        let bounds = mesh
+            .positions
+            .iter()
+            .map(|p| Bounds::point(p.map(f64::from)))
+            .reduce(Bounds::include);
+        let span = bounds.map_or(1., |b| sub(b.hi, b.lo).into_iter().fold(0., f64::max));
+        let tolerance = (span * 1e-7).clamp(1e-8, 1e-3);
+        let mut weld = Weld {
+            tolerance,
+            buckets: BTreeMap::new(),
+            points: vec![],
+        };
+        let vertices: Vec<_> = mesh.positions.iter().map(|p| weld.insert(*p)).collect();
+        let triangles: Vec<_> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|ids| Triangle::new(ids.map(|i| mesh.positions[i as usize].map(f64::from))))
+            .collect();
+        let mut adjacency = BTreeMap::<[usize; 2], Vec<usize>>::new();
+        for (i, &ids) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let [a, b, c] = ids.map(|j| vertices[j as usize]);
+            for mut edge in [[a, b], [b, c], [c, a]] {
+                if edge[0] == edge[1] {
+                    continue;
+                }
+                edge.sort_unstable();
+                adjacency.entry(edge).or_default().push(i);
+            }
+        }
+        let mut parents: Vec<_> = (0..triangles.len()).collect();
+        for faces in adjacency.values() {
+            if let &[a, b] = faces.as_slice() {
+                let p = triangles[a];
+                let q = triangles[b];
+                if dot(p.normal, q.normal) > 1. - 1e-10
+                    && q.points
+                        .iter()
+                        .all(|&point| dot(sub(point, p.points[0]), p.normal).abs() <= tolerance)
+                {
+                    let a = root(&mut parents, a);
+                    let b = root(&mut parents, b);
+                    if a != b {
+                        parents[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+        let planar: Vec<_> = (0..triangles.len())
+            .map(|i| root(&mut parents, i))
+            .collect();
+        let smooth_normals =
+            smooth_normals(&triangles, &planar, &adjacency, &vertices, &mesh.indices);
+        let curved = cylinders::groups(
+            &triangles,
+            &planar,
+            &adjacency,
+            &weld.points,
+            tolerance,
+            &mut parents,
+        );
+        // On a modeled fillet, smooth components between the box planes and edge
+        // cylinders are corner blends, not independent triangle faces.
+        let mut rounded = curved.clone();
+        if filleted_box {
+            let is_corner =
+                |i: usize| !curved[planar[i]] && !on_box_plane(triangles[i], bounds, tolerance);
+            for faces in adjacency.values() {
+                if let &[a, b] = faces.as_slice()
+                    && is_corner(a)
+                    && is_corner(b)
+                    && dot(triangles[a].normal, triangles[b].normal) >= SMOOTH_COS
+                {
+                    let (u, v) = (root(&mut parents, a), root(&mut parents, b));
+                    parents[u.max(v)] = u.min(v);
+                    rounded[planar[a]] = true;
+                    rounded[planar[b]] = true;
+                }
+            }
+        }
+        let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+        for i in 0..triangles.len() {
+            groups.entry(root(&mut parents, i)).or_default().push(i);
+        }
+        let mut triangle_patch = vec![None; triangles.len()];
+        let mut order = Vec::with_capacity(triangles.len());
+        let mut patches = vec![];
+        let mut rounded_patches = vec![];
+        for group in groups.into_values() {
+            rounded_patches.push(group.iter().any(|&i| rounded[planar[i]]));
+            for &i in &group {
+                triangle_patch[i] = Some(patches.len());
+            }
+            let first = (order.len() * 3) as u32;
+            order.extend(group);
+            patches.push(Patch {
+                vertices: first..(order.len() * 3) as u32,
+                edges: 0..0,
+                selectable: true,
+            });
+        }
+        let mut edges = Vec::new();
+        let mut boundaries = vec![Vec::<SurfaceEdge>::new(); patches.len()];
+        for (edge, faces) in adjacency {
+            let boundary = SurfaceEdge {
+                segment: edge.map(|key| weld.points[key]),
+                normals: std::array::from_fn(|i| {
+                    faces
+                        .get(i)
+                        .map_or([0.; 3], |&id| triangles[id].normal.map(|n| n as f32))
+                }),
+            };
+            let is_crease = match faces.as_slice() {
+                &[a, b] => {
+                    if triangle_patch[a] == triangle_patch[b] {
+                        continue;
+                    }
+                    dot(triangles[a].normal, triangles[b].normal) < SMOOTH_COS
+                }
+                _ => true,
+            };
+            let transition = !is_crease
+                && faces
+                    .iter()
+                    .any(|&i| rounded_patches[triangle_patch[i].unwrap()]);
+            if is_crease || transition {
+                edges.push(boundary);
+            }
+            for i in faces {
+                let patch = triangle_patch[i].unwrap();
+                boundaries[patch].push(boundary);
+                // An unidentified shallow seam alone doesn't establish a CAD face.
+                patches[patch].selectable &= is_crease || transition;
+            }
+        }
+        let feature_edges = 0..edges.len() as u32;
+        for ((patch, boundary), round) in patches.iter_mut().zip(boundaries).zip(rounded_patches) {
+            let first = edges.len() as u32;
+            if round {
+                patch.selectable = true;
+            } else if filleted_box {
+                let triangle = triangles[order[patch.vertices.start as usize / 3]];
+                patch.selectable = on_box_plane(triangle, bounds, tolerance);
+            }
+            patch.selectable &= !boundary.is_empty();
+            if patch.selectable {
+                edges.extend(boundary);
+            }
+            patch.edges = first..edges.len() as u32;
+        }
+        let mut index: Vec<_> = (0..triangles.len()).collect();
+        let mut nodes = vec![];
+        if !index.is_empty() {
+            build_index(&triangles, &mut index, 0, &mut nodes);
+        }
+        Self {
+            order,
+            edges,
+            feature_edges,
+            patches,
+            smooth_normals,
+            bounds,
+            tolerance,
+            triangle_patch,
+            triangles,
+            index,
+            nodes,
+        }
+    }
+
+    pub fn box_size(&self) -> Option<Point> {
+        self.bounds.map(|b| sub(b.hi, b.lo))
+    }
+
+    /// Call only for bodies described by box-shaped features. Multiple crease segments
+    /// on the same pair of bounding planes share one name.
+    pub fn box_edges(&self) -> impl Iterator<Item = (BoxEdge, u32, Segment)> + '_ {
+        self.feature_edges.clone().filter_map(|index| {
+            let b = self.bounds?;
+            let segment = self.edges[index as usize].segment;
+            let mut faces = BoxFace::ALL.into_iter().filter(|face| {
+                let (axis, sign) = face.orientation();
+                let plane = if sign < 0 { b.lo[axis] } else { b.hi[axis] };
+                segment
+                    .iter()
+                    .all(|p| (f64::from(p[axis]) - plane).abs() <= self.tolerance)
+            });
+            let edge = BoxEdge::new(faces.next()?, faces.next()?)?;
+            faces.next().is_none().then_some((edge, index, segment))
+        })
+    }
+
+    /// Call only for a body whose source describes an axis-aligned box.
+    pub fn named_box_face(&self, index: usize) -> Option<NamedFace> {
+        let patch = self.patches.get(index).filter(|p| p.selectable)?;
+        let triangles =
+            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        let normal = self.triangles[*triangles.first()?].normal;
+        let face = BoxFace::ALL
+            .into_iter()
+            .find(|f| dot(normal, f.normal().map(f64::from)) > 1. - 1e-8)?;
+        let (axis, sign) = face.orientation();
+        let body = self.nodes.first()?.bounds;
+        let plane = if sign > 0 {
+            body.hi[axis]
+        } else {
+            body.lo[axis]
+        };
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let tolerance = (body
+            .lo
+            .into_iter()
+            .chain(body.hi)
+            .map(f64::abs)
+            .fold(1., f64::max))
+            * 1e-6;
+        let bounds = triangles
+            .iter()
+            .map(|&i| self.triangles[i].bounds)
+            .reduce(Bounds::include)?;
+        if (bounds.lo[axis] - plane).abs() > tolerance
+            || (bounds.hi[axis] - plane).abs() > tolerance
+            || [u, v].into_iter().any(|i| {
+                (bounds.lo[i] - body.lo[i]).abs() > tolerance
+                    || (bounds.hi[i] - body.hi[i]).abs() > tolerance
+            })
+        {
+            return None;
+        }
+        let area = (body.hi[u] - body.lo[u]) * (body.hi[v] - body.lo[v]);
+        let picked_area = triangles
+            .iter()
+            .map(|&i| {
+                let [a, b, c] = self.triangles[i].points;
+                let n = cross(sub(b, a), sub(c, a));
+                dot(n, n).sqrt() * 0.5
+            })
+            .sum::<f64>();
+        if area <= 0. || (picked_area - area).abs() > area * 1e-5 {
+            return None;
+        }
+        let corners = [[false, false], [true, false], [true, true], [false, true]].map(|[a, b]| {
+            let mut point = body.lo;
+            point[axis] = plane;
+            if a {
+                point[u] = body.hi[u];
+            }
+            if b {
+                point[v] = body.hi[v];
+            }
+            point
+        });
+        let center = std::array::from_fn(|i| (corners[0][i] + corners[2][i]) * 0.5);
+        Some(NamedFace {
+            face,
+            center,
+            corners,
+        })
+    }
+
+    pub fn hit(&self, ray: Ray, nearest: f64) -> Option<Hit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best = nearest;
+        let mut triangle = None;
+        // Balanced median splitting bounds the stack even for dense imported geometry.
+        let mut pending = [0; usize::BITS as usize];
+        let mut count = 1;
+        while count != 0 {
+            count -= 1;
+            let node = &self.nodes[pending[count]];
+            if !node.bounds.hits(ray, best) {
+                continue;
+            }
+            if let Some([a, b]) = node.split {
+                pending[count] = a;
+                pending[count + 1] = b;
+                count += 2;
+                continue;
+            }
+            for &i in &self.index[node.range.clone()] {
+                if let Some(depth) = self.triangles[i].depth(ray)
+                    && depth >= ray.minimum
+                    && depth < best
+                {
+                    best = depth;
+                    triangle = Some(i);
+                }
+            }
+        }
+        let i = triangle?;
+        Some(Hit {
+            depth: best,
+            patch: self.triangle_patch[i].filter(|&p| self.patches[p].selectable),
+        })
+    }
+}
+
+fn build_index(
+    triangles: &[Triangle],
+    index: &mut [usize],
+    start: usize,
+    nodes: &mut Vec<Node>,
+) -> usize {
+    let bounds = index
+        .iter()
+        .map(|&i| triangles[i].bounds)
+        .reduce(Bounds::include)
+        .unwrap();
+    let slot = nodes.len();
+    nodes.push(Node {
+        bounds,
+        range: start..start + index.len(),
+        split: None,
+    });
+    if index.len() > 8 {
+        let axis = (0..3)
+            .max_by(|&a, &b| {
+                (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b]))
+            })
+            .unwrap();
+        let mid = index.len() / 2;
+        let center = |i: usize| {
+            let b = triangles[i].bounds;
+            b.lo[axis] + b.hi[axis]
+        };
+        index.select_nth_unstable_by(mid, |&a, &b| {
+            center(a).total_cmp(&center(b)).then(a.cmp(&b))
+        });
+        let (a, b) = index.split_at_mut(mid);
+        let a = build_index(triangles, a, start, nodes);
+        let b = build_index(triangles, b, start + mid, nodes);
+        nodes[slot].split = Some([a, b]);
+    }
+    slot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_groups_face_triangles_without_diagonals() {
+        let mesh = scadence_openscad::render_buffer("cube([10,8,6]);", None)
+            .unwrap()
+            .mesh;
+        let body = Geometry::new(&mesh, false);
+        assert_eq!(body.patches.len(), 6);
+        assert_eq!(body.feature_edges.len(), 12);
+        assert!(
+            body.patches
+                .iter()
+                .all(|p| p.selectable && p.vertices.len() == 6 && p.edges.len() == 4)
+        );
+        let a = body
+            .hit(
+                Ray {
+                    origin: [2., 2., -3.],
+                    direction: [0., 0., 1.],
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap();
+        let b = body
+            .hit(
+                Ray {
+                    origin: [8., 6., -3.],
+                    direction: [0., 0., 1.],
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap();
+        assert_eq!(a.patch, b.patch);
+        assert_eq!(a.depth, 3.);
+        let bottom = body.named_box_face(a.patch.unwrap()).unwrap();
+        assert_eq!(bottom.face, BoxFace::Bottom);
+        assert_eq!(bottom.center, [5., 4., 0.]);
+        let right = body
+            .hit(
+                Ray {
+                    origin: [14., 2., 4.],
+                    direction: [-1., 0., 0.],
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap();
+        assert_eq!(
+            body.named_box_face(right.patch.unwrap()).unwrap().face,
+            BoxFace::Right
+        );
+        assert!(
+            body.hit(
+                Ray {
+                    origin: [2., 2., -3.],
+                    direction: [0., 0., 1.],
+                    minimum: 0.,
+                },
+                2.
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn chamfer_keeps_a_selectable_flat_bevel_and_sharp_borders() {
+        let source = "// scadence-model:1\nconst box1 = box({ size: [10, 10, 10] });\nconst cut = chamfer(box1, { edges: [box1.edge(\"top\", \"front\")], distance: 2 });";
+        let result = scadence_openscad::render_model(source, None)
+            .result
+            .unwrap();
+        let body = Geometry::new(&result.bodies[0].1, false);
+        let pick = |origin, direction| {
+            body.hit(
+                Ray {
+                    origin,
+                    direction,
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap()
+            .patch
+            .unwrap()
+        };
+        let top = pick([5., 5., 12.], [0., 0., -1.]);
+        let bevel = pick([5., 1., 12.], [0., 0., -1.]);
+        assert_ne!(top, bevel);
+        assert!(body.smooth_normals.is_none());
+        assert_eq!(body.feature_edges.len(), 15);
+    }
+
+    #[test]
+    fn curved_slot_wall_is_one_face_and_does_not_absorb_the_tangent_flat() {
+        let mesh = scadence_openscad::render_buffer(
+            "difference() { cube([40,20,10]); hull() for(x=[12,28]) translate([x,10,-1]) cylinder(r=4,h=12,$fn=32); }",
+            None,
+        ).unwrap().mesh;
+        let body = Geometry::new(&mesh, false);
+        let pick = |origin, direction| {
+            // Rays start inside the hole here, so ignore surfaces behind the origin.
+            let (i, _) = body
+                .triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tri)| {
+                    tri.depth(Ray {
+                        origin,
+                        direction,
+                        minimum: 0.,
+                    })
+                    .filter(|&t| t > 0.)
+                    .map(|t| (i, t))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            body.triangle_patch[i]
+                .filter(|&p| body.patches[p].selectable)
+                .unwrap()
+        };
+        let arc = pick([28., 10., 4.], [1., 0.3, 0.]);
+        assert_eq!(arc, pick([28., 10., 6.], [1., -0.5, 0.]));
+        assert_ne!(arc, pick([20., 10., 4.], [0., 1., 0.]));
+        assert_ne!(arc, pick([12., 10., 4.], [-1., 0., 0.]));
+        assert!(body.patches[arc].vertices.len() > 6);
+    }
+
+    #[test]
+    fn filleted_box_keeps_flat_faces_and_selects_the_whole_rounded_band() {
+        let mesh = &scadence_openscad::render_model(
+            include_str!("../../../.data/example/fillet-box.scadence"),
+            None,
+        )
+        .result
+        .unwrap()
+        .bodies[0]
+            .1;
+        let body = Geometry::new(mesh, true);
+        let pick = |origin, direction| {
+            body.hit(
+                Ray {
+                    origin,
+                    direction,
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap()
+            .patch
+            .unwrap()
+        };
+        let top = pick([15., 10., 15.], [0., 0., -1.]);
+        let front = pick([15., -5., 5.], [0., 1., 0.]);
+        let arc = pick([15., -3., 12.], [0., 1., -0.8]);
+        assert_eq!(arc, pick([18., -1., 13.], [0., 0.75, -1.]));
+        assert_ne!(top, front);
+        assert_ne!(arc, front);
+        assert_ne!(arc, top);
+        assert!(body.patches[arc].vertices.len() > 6);
+        let corner = pick([35., -5., 15.], [-1., 1., -1.]);
+        assert_eq!(corner, pick([35., -5., 15.5], [-1., 1., -1.]));
+        assert_ne!(corner, arc);
+        assert_eq!(
+            body.patches.iter().filter(|patch| patch.selectable).count(),
+            26
+        );
+    }
+
+    #[test]
+    fn disconnected_coplanar_faces_do_not_merge() {
+        let mesh =
+            scadence_openscad::render_buffer("union(){cube(4);translate([10,0,0]) cube(4);}", None)
+                .unwrap()
+                .mesh;
+        let body = Geometry::new(&mesh, false);
+        let hit = |x| {
+            body.hit(
+                Ray {
+                    origin: [x, 2., -3.],
+                    direction: [0., 0., 1.],
+                    minimum: 0.,
+                },
+                f64::INFINITY,
+            )
+            .unwrap()
+            .patch
+        };
+        assert_ne!(hit(2.), hit(12.));
+        assert!(body.named_box_face(hit(2.).unwrap()).is_none());
+        assert_eq!(body.feature_edges.len(), 24);
+    }
+}

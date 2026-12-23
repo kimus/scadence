@@ -1,0 +1,11 @@
+[package]
+name = "scadence-language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tree-sitter-highlight = "0.26.12"
+tree-sitter-openscad-ng = "0.7.1"
+

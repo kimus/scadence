@@ -1,0 +1,14 @@
+// scadence-model:1
+const thickness = 10;
+
+const profile = rectangle({ at: [0, 0], size: [60, 30] });
+const body_1 = extrude(profile, { distance: thickness, result: { mode: "new" } });
+const fixture = box({ at: [68, 0, 0], size: [14, 12, 16], result: { mode: "new" } });
+
+view({
+    items: {
+        profile: { name: "Plate profile" },
+        body_1: { name: "Plate" },
+        fixture: { name: "Fixture" },
+    },
+});

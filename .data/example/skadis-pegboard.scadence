@@ -1,0 +1,47 @@
+// scadence-model:1
+const holes_x = parameter(5, { label: "Slots per row", description: "1–20 slots per row", min: 1, max: 20, step: 1 });
+const holes_y = parameter(5, { label: "Row pairs", description: "Two staggered rows per pair", min: 1, max: 15, step: 1 });
+const pitch_x = 40;
+const pitch_y = 20;
+const thickness = 5;
+
+const outline = sketch({
+    drawings: [rectangle({ at: [0, 0], size: [holes_x * pitch_x, holes_y * 2 * pitch_y], cornerRadius: 6 })]
+});
+const panel = extrude(outline, { distance: thickness });
+
+const shiftedSlot = sketch({
+    plane: plane({ origin: [0, 0, -1], directions: XY_DIRECTIONS }),
+    drawings: [slot({ at: [10 + pitch_x / 2, 10], width: 5, length: 15, angle: 90 })]
+});
+const shiftedCutter = extrude(shiftedSlot, { distance: thickness + 2 });
+const shiftedRows = pattern(shiftedCutter, {
+    type: "linear",
+    x: { count: holes_x, spacing: pitch_x },
+    y: { count: holes_y, spacing: 2 * pitch_y }
+});
+
+const unshiftedSlot = sketch({
+    plane: plane({ origin: [0, 0, -1], directions: XY_DIRECTIONS }),
+    drawings: [slot({ at: [10, 10 + pitch_y], width: 5, length: 15, angle: 90 })]
+});
+const unshiftedCutter = extrude(unshiftedSlot, { distance: thickness + 2 });
+const unshiftedRows = pattern(unshiftedCutter, {
+    type: "linear",
+    x: { count: holes_x, spacing: pitch_x },
+    y: { count: holes_y, spacing: 2 * pitch_y }
+});
+
+const firstCut = subtract(panel, shiftedRows);
+const board = subtract(firstCut, unshiftedRows);
+
+view({
+    items: {
+        outline: { name: "Panel outline", visible: false },
+        shiftedSlot: { visible: false },
+        unshiftedSlot: { visible: false },
+        panel: { name: "SKÅDIS-style pegboard" },
+        shiftedRows: { name: "Shifted slot cutters", visible: false },
+        unshiftedRows: { name: "Unshifted slot cutters", visible: false }
+    }
+});

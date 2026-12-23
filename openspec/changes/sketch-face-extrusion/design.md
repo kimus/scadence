@@ -1,0 +1,23 @@
+## Context
+
+`crates/openscad/src/model/sketch.rs` stores a sketch plane and a list of rectangle or slot drawings. `model.rs` rejects extrusion of a sketch with multiple drawings and lowers a whole drawing to a SCAD profile. `render_model` currently renders the bodies and contours together; failure aborts that model result. The app already projects outlines, displays History, and edits source spans for existing tools. A downstream plan must not assume per-feature errors or face picking already exist.
+
+## Goals / Non-Goals
+
+**Goals:** Draw and select enclosed areas on the existing XY or offset-XY sketch planes. Preserve a whole footprint through internal subdivisions, update geometry when its dimensions change, and assign an unrecoverable selection to the consuming History step.
+
+**Non-Goals:** Stable arbitrary solid-face identities, new sketch planes, auto-constraints, splines, overlapping/coincident-edge repair, fixed-coordinate face shorthand, a headless listing command, and changes to either the Parameters proposal or the existing SKÅDIS example.
+
+## Decisions
+
+- **Discover pickable faces in sketch coordinates.** Evaluate drawing dimensions using the same numeric semantics as model source. Split supported line and arc edges at their intersections and enumerate bounded areas with their holes; an open line stays visible but cannot create a closed area. Add a straight divider tool for an active sketch, with endpoint snapping to visible geometry where available. Hover previews the face; selection can include one or more disjoint or adjacent areas. Limit initial topology support to unambiguous intersections and report unsupported ambiguous configurations instead of guessing.
+- **Persist a boundary, not a click or an ordinal.** Use explicit stable drawing keys for referenced curves; the editor can assign keys when generating source, while existing unkeyed sketches still load. Store each selected outer loop and its hole loops as oriented ranges of source edges, with endpoints described by source vertices or identifiable intersections of named edges. A candidate syntax is `extrude(layout.face({ outer: [...], holes: [...] }), { distance: 5 })`; use multiple boundaries for disconnected selections. Prefer a readable structured form over a compact opaque ID. Canonicalize loop starts and orientation deterministically; do not rely on mesh indexing, encounter order, or projected coordinates. Retain the existing `extrude(sketch, ...)` shorthand for the current unambiguous one-drawing case.
+- **Save the selected footprint.** Cancel shared edges between picked adjacent faces before writing source. Normalize contiguous spans of an unchanged source curve even if new interior lines subdivide that curve. Re-evaluate the stored boundary against the current sketch rather than looking for the old pickable face in today's subdivision. When adding a divider inside an existing full-slot Extrude, its outer path still resolves; a half-slot path ceases to resolve if its divider is removed. If an endpoint reference no longer has a unique valid match, do not infer a replacement.
+- **Keep one pipeline for picking and geometry.** Use the same sketch-local topology for viewport highlighting and boundary resolution; sample the resolved arcs for a closed SCAD profile with holes and extrude it on the sketch plane using the existing OpenRSCAD path. Keep topology references independent of sampling density. Sketch drawing remains one top-level History step; selecting an Extrude highlights its saved footprint.
+- **Separate sketch output from failed features.** Report missing-face diagnostics for the consuming binding, keep current outlines independent of solid success, and track blocked references using actual feature dependencies. Publish successful independent geometry, and identify any retained last-good geometry for failed or blocked steps as stale. Global parse failures can continue to use existing stale-preview behavior. Reselection replaces the existing Extrude's source selection span as one document edit.
+
+## Risks / Trade-offs
+
+- Boundary intersections may become ambiguous after a topology edit → use participating source edges to identify intersections and require reselection when the same boundary cannot be uniquely resolved.
+- Point sampling can accidentally change topology → keep analytic line/arc identity and connectivity separate from tessellation and use one explicit tolerance policy for resolution and picking.
+- Fine-grained model errors change the preview result contract → test a failed half-slot and independent whole-slot in the same model, with the current sketch still drawn and stale meshes unavailable as feature inputs.

@@ -1,0 +1,25 @@
+// scadence-model:1
+const fixtureHeight = 4;
+
+const profile = rectangle({ at: [0, 0], size: [60, 30] });
+const body_1 = extrude(profile, { distance: 10, result: { mode: "new" } });
+
+// The fixture is beside the plate. Its top face defines an infinite plane.
+const fixture = box({
+    at: [68, 0, 0],
+    size: [14, 12, fixtureHeight],
+    result: { mode: "new" },
+});
+
+const { negative: lower, positive: offcut } = split(body_1, fixture.face("top"), {
+    keepTargetId: true,
+});
+
+view({
+    items: {
+        profile: { name: "Plate profile" },
+        body_1: { name: "Plate" },
+        fixture: { name: "Fixture" },
+        offcut: { name: "Offcut" },
+    },
+});

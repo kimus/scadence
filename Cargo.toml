@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/app",
+  "crates/editor",
+  "crates/language",
+  "crates/openscad",
+  "crates/viewport",
+  "crates/workspace",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/kimus/scadence"
+
+[workspace.dependencies]
+# Keep all Rune crates on the same revision. This pin includes the idle glyph crash fix (#10417).
+rune = { git = "https://github.com/anomalyco/rune", rev = "32ca207562f0f043d00773373f914f389ac7dc34" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "32ca207562f0f043d00773373f914f389ac7dc34" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "32ca207562f0f043d00773373f914f389ac7dc34", features = ["code-editor"] }
+scadence-editor = { path = "crates/editor" }
+scadence-language = { path = "crates/language" }
+scadence-openscad = { path = "crates/openscad" }
+scadence-viewport = { path = "crates/viewport" }
+scadence-workspace = { path = "crates/workspace" }
+
+# Keep the macOS debug binary below ld's compact-unwind offset limit without disabling unwinding.
+[profile.dev.package.rune-runtime]
+opt-level = "s"
+
+[profile.dev.package.rune-host]
+opt-level = "s"
+

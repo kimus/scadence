@@ -1,0 +1,20 @@
+// scadence-model:1
+const radius = parameter(2, { label: "Edge radius", min: 0.5, max: 4, step: 0.5 });
+const block = box({ size: [30, 20, 10] });
+const rounded = fillet(block, {
+    edges: [
+        block.edge("front", "left"), block.edge("front", "right"),
+        block.edge("back", "left"), block.edge("back", "right"),
+        block.edge("bottom", "left"), block.edge("bottom", "right"),
+        block.edge("bottom", "front"), block.edge("bottom", "back"),
+        block.edge("top", "left"), block.edge("top", "right"),
+        block.edge("top", "front"), block.edge("top", "back")
+    ],
+    radius: radius
+});
+
+view({
+    items: {
+        block: { name: "Rounded box" }
+    }
+});

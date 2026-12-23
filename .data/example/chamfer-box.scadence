@@ -1,0 +1,14 @@
+// scadence-model:1
+const width = 30;
+const setback = 2;
+const block = box({ size: [width, 20, 10] });
+const eased = chamfer(block, {
+    edges: [block.edge("top", "right"), block.edge("top", "front")],
+    distance: setback
+});
+
+view({
+    items: {
+        block: { name: "Chamfered box" }
+    }
+});

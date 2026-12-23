@@ -1,0 +1,17 @@
+// scadence-model:1
+const cutterWidth = 15;
+
+const profile = rectangle({ at: [0, 0], size: [60, 30] });
+const body_1 = extrude(profile, { distance: 10 });
+const cutter = box({ at: [20, 10, 6], size: [cutterWidth, 10, 8] });
+
+const { result: overlap, removed: remainder } = intersect(body_1, cutter, { keepRemoved: true });
+
+view({
+    items: {
+        profile: { name: "Plate profile", visible: false },
+        body_1: { name: "Overlap" },
+        cutter: { name: "Cutter", visible: false },
+        remainder: { name: "Plate remainder", visible: false },
+    },
+});
