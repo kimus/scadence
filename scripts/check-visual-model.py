@@ -70,10 +70,10 @@ def has_text(elements, value):
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     model = tmp / "plate.scadence"
-    create = [menu(.15, "file-new-model"), tap(.55, "model-rectangle"),
+    create = [menu(.15, "file-new"), tap(.55, "model-rectangle"),
               event(.85, "drag", x=660, y=540, dx=117.6, dy=-176.4, dur=.3),
               tap(1.58, "model-extrude"), tap(2.05, "model-apply-extrude")]
-    create += property_edit(2.55, "history-distance", "height / 2") + [tap(3.03, "history-sketch")]
+    create += property_edit(2.55, "history-distance", "20 / 2") + [tap(3.03, "history-sketch")]
     create += property_edit(3.25, "history-width", "40", blur_to="history-distance") + [tap(3.74, "history-sketch")]
     create += context_click(4, "model-item-body") + [tap(4.28, "item-menu-rename")] + field(4.5, "Test Plate")
     create += [tap(5.05, "model-item-eye-body"), tap(5.28, "model-item-eye-sketch"),
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'view({ items:' in saved
     assert 'body_1: { name: "Test Plate", visible: false }' in saved
     assert 'sketch_1: { visible: false }' in saved
-    assert "size: [40, 30.0]" in saved and "distance: height / 2" in saved
+    assert "size: [40, 30.0]" in saved and "distance: 20 / 2" in saved
     assert "const body_1 = extrude(sketch_1," in saved
     assert "result:" not in saved
     assert saved.index("const body_1 = extrude") < saved.index("view(")
@@ -99,7 +99,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert not any(e.get("key") == "preview-surface" for e in legacy_tab)
 
     open_steps = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(model))]
-    edited = saved.replace("height = 20;", "height = 30;")
+    edited = saved.replace("// scadence-model:1\n", "// scadence-model:1\nconst height = 30;\n", 1)
+    edited = edited.replace("distance: 20 / 2", "distance: height / 2", 1)
     write = [tap(.75, "model-code")] + replace(1, "source-editor", edited) + [menu(1.45, "file-save")]
     native = run(tmp, "edit", open_steps + write, 2.2)
     assert model.read_text() == edited and has_text(native, "Rendered 12 triangles")

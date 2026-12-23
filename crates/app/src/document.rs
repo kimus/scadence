@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use rune::TextEdit;
 
-const SAMPLE: &str = "// Edit the dimensions to update the preview.\ncube([10, 20, 5]);\n";
-
 pub type Revision = (u64, u64);
 
 pub struct Document {
@@ -19,7 +17,7 @@ pub struct Document {
 
 impl Default for Document {
     fn default() -> Self {
-        Self::new(SAMPLE, None)
+        Self::new("", None)
     }
 }
 
@@ -187,7 +185,7 @@ mod tests {
         let mut doc = Document::default();
         doc.edit.replace_text("sphere(5);");
         assert!(doc.is_dirty());
-        doc.edit.replace_text(SAMPLE);
+        doc.edit.replace_text("");
         assert!(!doc.is_dirty());
     }
 

@@ -30,7 +30,7 @@ pub use split::SplitPlane;
 use view::View;
 
 const HEADER: &str = "// scadence-model:1";
-pub const STARTER: &str = "// scadence-model:1\nconst height = 20;\n";
+pub const STARTER: &str = "// scadence-model:1\n";
 
 #[derive(Clone, Debug)]
 pub struct Item {

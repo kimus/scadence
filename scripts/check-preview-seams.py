@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Follow the same grid line from the foreground to the horizon.
     image = snapshots / "grid-horizon.png"
     pitch = -.36
-    elements = run(tmp, "grid-horizon", [dict(t=.15, menu="file-new-model"), tap(.72, "model-items-close")]
+    elements = run(tmp, "grid-horizon", [dict(t=.15, menu="file-new"), tap(.72, "model-items-close")]
                    + camera(0, pitch, 1.), 1.83, str(image), orthographic=False)
     rect = item(elements, "preview-surface")["rect"]
     lum = pixels(tmp, image, viewport)

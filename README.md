@@ -44,12 +44,17 @@ just snap   # Write a headless snapshot to target/scadence.png
 
 Run `just check` for formatting, Clippy, and tests. On macOS, `just bundle`
 builds a local `target/Scadence.app` with the Finder and Dock icon. This local
-bundle is not notarized or prepared for redistribution.
+bundle is not notarized or prepared for redistribution. To regenerate the app
+icon from the [SVG logo](assets/scadence-logo.svg) on macOS, run:
+
+```sh
+sips -s format png -z 1024 1024 assets/scadence-logo.svg --out crates/app/assets/scadence.png
+```
 
 Scadence starts with no project or file open. Choose **Open Project…** on the
 welcome screen to browse a folder, or **Open File…** to open a file directly.
 Markdown and other UTF-8 text files open in the editor without a 3D preview.
-**File → New** (`⌘N`) opens an untitled tab with a starter cube.
+**New File…** and **File → New** (`⌘N`) open a clean `Untitled.scadence` model.
 **Save** (`⌘S`) prompts for a name on an untitled buffer;
 **Save As…** (`⇧⌘S`) saves to a new path. `*` marks unsaved edits in the tab
 and window title. Use **File → Close Tab** (`⌘W`); a dirty tab offers Save,
@@ -71,7 +76,7 @@ the source file. **Reset** restores the source defaults.
 
 ### Visual modeling preview
 
-Use **File → New Model** or open [`.data/example/visual-plate.scadence`](.data/example/visual-plate.scadence).
+Use **File → New** or open [`.data/example/visual-plate.scadence`](.data/example/visual-plate.scadence).
 Choose **Draw Rectangle** and drag from the first corner on XY, then click
 **Extrude**. Open or close the left **Items** drawer from the viewport toolbar.
 Its **Sketches** and **Bodies** groups support right-click actions: Show/Hide,

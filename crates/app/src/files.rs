@@ -11,20 +11,7 @@ pub const SCROLL_Y: &str = "scroll-scroll-area/scroll";
 
 pub fn menu() -> Vec<MenuItem<State>> {
     vec![
-        item("New", "file-new", "mod+n", |s, tx| {
-            after_scroll(s, tx, |s, tx| {
-                s.tabs.new_untitled();
-                s.file_error = None;
-                refresh_preview(s, tx);
-            })
-        }),
-        item("New Model", "file-new-model", "mod+alt+n", |s, tx| {
-            after_scroll(s, tx, |s, tx| {
-                s.tabs.new_model();
-                s.file_error = None;
-                refresh_preview(s, tx);
-            })
-        }),
+        item("New", "file-new", "mod+n", new_file),
         item("Open File…", "file-open", "mod+o", choose_file),
         item(
             "Open Folder…",
@@ -53,6 +40,14 @@ pub fn menu() -> Vec<MenuItem<State>> {
             s.render.request(&s.tabs, tx)
         }),
     ]
+}
+
+pub fn new_file(state: &mut State, tx: &mut Tx) {
+    after_scroll(state, tx, |s, tx| {
+        s.tabs.new_untitled();
+        s.file_error = None;
+        refresh_preview(s, tx);
+    });
 }
 
 fn item(label: &str, id: &str, keys: &str, action: fn(&mut State, &mut Tx)) -> MenuItem<State> {

@@ -37,7 +37,7 @@ def orthographic_fixture(steps):
             pending_open = False
             if step.get("path"):
                 result.append(dict(t=step["t"]+.12, menu="view-orthographic"))
-        if step.get("menu") == "file-new-model":
+        if step.get("menu") == "file-new":
             result.append(dict(t=step["t"]+.12, menu="view-orthographic"))
     return sorted(result, key=lambda step: step["t"])
 

@@ -127,10 +127,6 @@ impl Tabs {
     }
 
     pub fn new_untitled(&mut self) {
-        self.push(Document::default());
-    }
-
-    pub fn new_model(&mut self) {
         self.push(Document::new_model());
     }
 
@@ -164,13 +160,16 @@ impl Tabs {
 mod tests {
     use super::*;
     #[test]
-    fn new_example_is_a_real_tab_and_closing_all_returns_to_empty() -> io::Result<()> {
+    fn new_model_is_clean_and_closing_all_returns_to_empty() -> io::Result<()> {
         let mut tabs = Tabs::default();
         assert!(tabs.entries().is_empty());
         tabs.new_untitled();
         let starter = tabs.active().unwrap();
         let id = starter.id;
-        assert!(starter.document.edit.text.contains("cube("));
+        assert_eq!(starter.document.name(), "Untitled.scadence");
+        assert_eq!(starter.document.edit.text, "// scadence-model:1\n");
+        assert!(starter.document.is_model());
+        assert!(!starter.document.is_dirty());
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("model.scad");
         std::fs::write(&file, "sphere(4);")?;
