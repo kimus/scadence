@@ -49,8 +49,8 @@ See the [modeling workflow](modeling-workflow.md) for interaction design,
 ## macOS releases
 
 Publishing a GitHub Release starts the [macOS release workflow](../.github/workflows/release-macos.yml).
-It builds and verifies an Apple silicon app, bundles runtime and native dependency
-notices, and attaches `Scadence-macOS-arm64.zip` to that release. Regular pushes
+It builds and verifies an Apple silicon app on GitHub’s `macos-latest` runner,
+bundles runtime and native dependency notices, and attaches `Scadence-macOS-arm64.zip` to that release. Regular pushes
 and pull requests run CI checks but do not package a release. The archive is
 ad hoc signed, not notarized.
 
