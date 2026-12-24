@@ -6,7 +6,7 @@ This guide describes the intended interaction, not the current implementation or
 
 - **Modeling** is the default. The viewport toolbar starts with **Sketch** and **Solids**. Start Solids with **Box**; show **Extrude** and other geometry operations when the selection supports them rather than duplicating them in the toolbar.
 - Click **Sketch** with an existing sketch selected in Items to edit it. Otherwise, an exactly face-on world view identifies its plane. In an oblique view, ask the user to pick a plane using viewport tiles. Start with **XY**, **XZ**, and **YZ**. Do not silently reuse a different sketch just because it lies in the same plane.
-- With a **planar sketch region** selected, **Space** looks straight at its plane and edits the owning sketch. With a **planar solid face** selected, Space looks straight at the face and edits its attached sketch, or prepares a new sketch if there is none. If several sketches are attached, ask which to edit. Curved faces do not supply a plane. Space must not intercept typing in Code or fields.
+- With a **planar sketch region** selected, **Space** looks straight at its plane and edits the owning sketch. With a **named box face** selected, Space faces it from the outside and edits its attached sketch, or prepares a new sketch if there is none. If several sketches are attached, ask which to edit. Curved faces do not supply a plane. Space must not intercept typing in Code or fields.
 - Entering Sketching aligns the camera face-on and shows **Exit Sketching**, the active sketch and plane, and the drawing tools. It does not write an empty sketch. The first completed drawing creates the sketch and drawing in one undoable edit; every later drawing is its own edit within that sketch.
 - **Exit Sketching** returns to the Modeling toolbar and keeps the view. **Escape** cancels an unfinished drawing first, then exits when there is no draft. Neither action discards committed drawings.
 
@@ -55,7 +55,7 @@ While a drawing tool is active, use a **white crosshair** over the viewport and 
 
 With a drawing tool active, hovering near a real line highlights the line orange and places a larger purple **bullseye** at the candidate along the line. An explicit point, such as an endpoint or midpoint, takes priority over an arbitrary point on the edge. For Line endpoints, save a geometry link when the point can be named reliably, so it follows sketch edits.
 
-**Snap to Guides** is separate from direct geometry snapping. It can show a temporary purple extension beyond an edge and move the bullseye along that extension. Turning guides off leaves direct edge and point interaction unchanged. Actual geometry takes priority over a guide. In the first pass, save a guided point at its exact coordinate without storing the guide or adding a permanent constraint. Grid snapping is separate from both guide snapping and grid visibility.
+**Snap to Guides** is off by default and separate from direct geometry snapping. It can show a temporary purple extension beyond an edge and move the bullseye along that extension. Turning guides off leaves direct edge and point interaction unchanged. Actual geometry takes priority over a guide. In the first pass, save a guided point at its exact coordinate without storing the guide or adding a permanent constraint. Grid snapping is separate from both guide snapping and grid visibility.
 
 On exit, hide editable snap markers and fill closed regions. Open paths retain blue outlines with no fill. Outside Sketching, hover hints are visual only and never act as snap targets:
 
@@ -70,6 +70,6 @@ Hover picks the enclosed region under the pointer, not every drawing that contri
 
 ## Decisions to settle before implementation
 
-- **Face references:** Scadence supports XY, XZ, and YZ sketches with world-space origins. Named box faces already have stable references; other planar patches are currently viewport selections only. Decide whether an attached sketch follows a moved face or stays at its original world position. Recommended: follow the named face and report a missing reference rather than silently reattaching. Keep arbitrary persistent face attachment separate until it has stable references.
+- **Face references:** Attached sketches use the center and outward normal of a named face on a specific box step. They follow dimension edits to that step; later features do not silently replace the anchor. Other planar patches remain viewport selections only until they have stable references.
 
 Defer Units & Grid controls, arbitrary planes and face references, and a general constraint solver. Capture implementation in smaller changes once the remaining behavior is settled.

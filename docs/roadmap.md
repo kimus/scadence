@@ -1,5 +1,10 @@
 # Roadmap
 
+## Platforms
+
+macOS is first. Windows, Linux, iOS, and Android are planned; builds for
+those platforms are not available today.
+
 ## Milestone 1 — edit to preview
 
 - Native Rune application shell

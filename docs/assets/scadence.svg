@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048" role="img" aria-labelledby="title desc">
+  <title id="title">Scadence logo</title>
+  <desc id="desc">An isometric blue and cyan geometric S-shaped cube mark.</desc>
+
+  <defs>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#35bff1"/>
+      <stop offset="1" stop-color="#2faee4"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#295df1"/>
+      <stop offset="1" stop-color="#2860e8"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#202f45"/>
+      <stop offset="1" stop-color="#19273c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Upper crown -->
+  <path fill="url(#cyan)" d="M1024 256 1653 625 1484 725 1024 454 559 728 390 628Z"/>
+
+  <!-- Upper inner walls -->
+  <path fill="url(#navy)" d="m1024 482-448 264 170 98 278-165Z"/>
+  <path fill="url(#blue)" d="m1024 482 434 256-168 98-266-157Z"/>
+
+  <!-- Upper outside walls -->
+  <path fill="url(#blue)" d="m373 646 178 105-1 203-177-103Z"/>
+  <path fill="url(#blue)" d="m573 769 702 416-166 99-536-318Z"/>
+  <path fill="url(#navy)" d="m1498 746 177-104v209l-177 103Z"/>
+  <path fill="url(#blue)" d="m1316 850 160-94v189Z"/>
+
+  <!-- Middle crossing beam -->
+  <path fill="url(#cyan)" d="m938 759 537 315v199L773 857Z"/>
+  <path fill="url(#navy)" d="m1498 1087 177 104v209l-177-103Z"/>
+
+  <!-- Lower crown -->
+  <path fill="url(#cyan)" d="m551 1087 180 104-164 98-177-104Z"/>
+  <path fill="url(#cyan)" d="m756 1206 268 157 276-163 166 98-442 261-432-254Z"/>
+
+  <!-- Lower outside walls -->
+  <path fill="url(#navy)" d="m373 1203 179 103v202l-179-104Z"/>
+  <path fill="url(#blue)" d="m576 1325 448 263v197l-448-262Z"/>
+  <path fill="url(#navy)" d="m1024 1588 474-281v-190l177 104v200l-651 364Z"/>
+</svg>

@@ -22,4 +22,4 @@ None.
 
 ## Impact
 
-Touches the native viewport toolbar, placement state, sketch overlays, snapping, and source edit paths. Keeps existing `.scadence` sketch and drawing syntax and leaves ordinary `.scad` behavior unchanged. The interaction reference is `MODELING-WORKFLOW.md`.
+Touches the native viewport toolbar, placement state, sketch overlays, snapping, and source edit paths. Keeps existing `.scadence` sketch and drawing syntax and leaves ordinary `.scad` behavior unchanged. The interaction reference is `docs/modeling-workflow.md`.
