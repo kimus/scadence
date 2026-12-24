@@ -7,7 +7,7 @@
 
 - [x] 2.1 Route single-profile and explicit-face Extrude into a shared draft. Display the selected footprint, projected normal arrow, editable millimeter value, and confirmation/cancel controls, including when the normal is not draggable in the current view.
 - [x] 2.2 Preview the draft from a transient source snapshot using OpenRSCAD; coalesce updates and reject late results on revision changes, cancellation, or tab changes.
-- [x] 2.3 Validate the distance and commit exactly one undoable source edit, without changing History or the saved source during preview. Verify Enter, Tab, and outside click confirm, and Escape restores the committed preview.
+- [x] 2.3 Validate the distance and commit exactly one undoable source edit, without changing History or the saved source during preview. Verify Enter and Tab confirm, Escape restores the committed preview, and outside clicks, orbit, and pan leave the draft open.
 
 ## 3. Explicit placement
 

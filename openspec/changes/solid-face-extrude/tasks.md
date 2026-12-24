@@ -14,3 +14,4 @@
 
 - [x] 3.1 Script box-face and cap selection, outward preview, cancellation, both result modes, resize and reopen, and preservation of IDs, names, and visibility. Verify mixed selections do not offer Extrude and unsupported single faces explain the limit on click.
 - [x] 3.2 Run `just check`, the solid-face Extrude UI checks, and existing solid-selection, viewport-action, sketch-face, and visual-modeling suites.
+- [x] 3.3 Test linked straight-wall push/pull on convex sketch extrusions, including diagonal picking, repeated moves, parameter changes, and rejection beyond collapse.

@@ -5,7 +5,7 @@
 Entering sketch face selection or reselection SHALL preserve the current camera orientation, zoom, and framing. The viewport SHALL highlight and select visible enclosed sketch faces from that view. It SHALL NOT manufacture a selection when the sketch is edge-on and cannot be hit reliably.
 
 #### Scenario: Select a face in an oblique view
-- **WHEN** a user orbits to an oblique view, activates Select Faces, and clicks an enclosed sketch area
+- **WHEN** a user orbits to an oblique view and clicks a visible enclosed sketch area directly
 - **THEN** the same camera is used for picking and highlighting, and the selected face is the one under the pointer
 
 #### Scenario: Picking is ambiguous edge-on
@@ -39,7 +39,7 @@ Choosing Add Box or Draw Line SHALL start a placement tool without editing sourc
 
 ### Requirement: Interactive Extrude distance
 
-Starting Extrude on selected sketch faces SHALL create a draft without editing the source or adding a History step. The viewport SHALL keep the selected footprint highlighted, show an arrow aligned to the extrusion direction and an editable distance near the selection, and preview valid distances as the user drags or types. The numeric field SHALL remain usable in views where the arrow's direction cannot be dragged reliably. Enter, Tab, and a primary click outside the extrusion controls SHALL commit a valid draft. Interacting with the arrow or a solid result control SHALL NOT itself commit. Escape SHALL cancel the draft without an explicit Cancel button.
+Starting Extrude on selected sketch faces SHALL create a draft without editing the source or adding a History step. The viewport SHALL keep the selected footprint highlighted, show an arrow aligned to the extrusion direction and an editable distance near the selection, and preview valid distances as the user drags or types. The numeric field SHALL remain usable in views where the arrow's direction cannot be dragged reliably. Enter or Tab SHALL commit a valid draft. Clicking outside the controls, orbiting, panning, and interacting with the arrow or a result control SHALL NOT commit the draft. Escape SHALL cancel the draft without an explicit Cancel button.
 
 #### Scenario: Drag or type a distance and commit
 - **WHEN** the user drags the extrusion arrow in an oblique view, then types a valid distance and presses Enter

@@ -19,6 +19,7 @@
 ## Risks / Trade-offs
 
 - Rectangular sketch extrusions share Box's six outward directions. Confirm the whole body is a box in the viewport and reevaluate the source footprint during rebuild. Use the same extent lowering for valid rectangular profiles and report a diagnostic if a later edit makes a side extrusion ineligible. A nonrectangular sketch-extrusion cap lowers as the same profile extruded over an updated Z interval. The whole connected cap is required; holes stay holes and disconnected islands are not silently extended.
+- A straight wall of a convex sketch extrusion uses an explicit linked boundary span. Match its full rectangular patch to the evaluated prism wall. Move its supporting line and intersect it with the unchanged adjacent lines; reject collapsed or reversed edges instead of rebuilding a different profile. The existing result preview may then resolve overlaps with other solids.
 - A transient patch can look parallel to a box face without being the full face → require a unique match to the eligible rectangular footprint and reject stale preview revisions.
 - A draft that retains the target ID can be confused with the committed mesh → key draft publication by revision and result ID, and hide the original only while a valid replacement draft is shown.
 - A full-face extension is not a general face-editing algorithm → keep box extents explicit and test positive and negative faces; do not extend the implementation to arbitrary geometry through heuristic face references.

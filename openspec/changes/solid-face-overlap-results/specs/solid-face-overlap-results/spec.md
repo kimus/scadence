@@ -20,7 +20,7 @@ A supported solid-face draft SHALL first resize the selected solid in place for 
 
 The draft SHALL preview the selected result without editing source or History. New Body SHALL keep the resized solid and neighbor separate. Union SHALL combine both solids; Intersect SHALL keep only their shared volume. Union and Intersect SHALL consume the neighbor and retain the resized body's item ID. Subtract SHALL remove the neighbor's overlap from the resized solid and leave the neighbor unchanged. All results SHALL preserve the resized body's item identity and display metadata.
 
-The editor SHALL confirm only the current valid preview with Enter, Tab, or outside click. Escape SHALL discard the draft. A committed result SHALL use source-backed operand bindings and one undoable edit; a later rebuild SHALL NOT substitute a different neighbor. Existing saved solid-face and sketch-region extrusions SHALL keep their semantics.
+The editor SHALL confirm only the current valid preview with Enter or Tab. Outside clicks and camera navigation SHALL leave the draft open. Escape SHALL discard the draft. A committed result SHALL use source-backed operand bindings and one undoable edit; a later rebuild SHALL NOT substitute a different neighbor. Existing saved solid-face and sketch-region extrusions SHALL keep their semantics.
 
 #### Scenario: Subtract from the resized body
 - **WHEN** a user chooses Subtract for one overlapping neighbor and confirms

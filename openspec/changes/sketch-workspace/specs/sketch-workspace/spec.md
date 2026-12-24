@@ -9,8 +9,12 @@ Visual-model tabs SHALL start in Modeling with Sketch and Solids toolbar entries
 - **THEN** the view faces XY, the Sketch toolbar appears, and the source remains unchanged
 
 #### Scenario: Edit an existing offset sketch
-- **WHEN** a user selects an existing offset-XY sketch in Items and opens Sketch
-- **THEN** editing uses that sketch and its stored plane rather than creating a different sketch
+- **WHEN** a user clicks an existing visible sketch in Items, including while editing a different sketch
+- **THEN** editing switches to the clicked sketch and its stored plane without changing source
+
+#### Scenario: Select a region without entering sketch editing
+- **WHEN** a user selects a region while Modeling
+- **THEN** its sketch is highlighted in Items, and the region stays selected for Extrude
 
 ### Requirement: Draw lines and exact centered rectangles
 

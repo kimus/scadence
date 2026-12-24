@@ -44,6 +44,14 @@ The source SHALL identify a solid-face input using a supported named face on a c
 - **WHEN** a user extrudes the top or bottom of a sketch extrusion with a connected footprint and an interior hole
 - **THEN** the extension follows the cap's outward normal and preserves the hole and the source-linked footprint as they resize
 
+### Requirement: Move a straight sketch-extrusion wall
+
+A straight side wall of a convex, single-loop sketch extrusion SHALL offer signed Extrude on XY, XZ, or YZ, including diagonal walls. The saved wall reference SHALL use the originating sketch boundary span rather than the clicked point or mesh patches. Adjacent edges SHALL meet the moved wall, the original extrusion depth SHALL stay unchanged, and the edited solid SHALL keep its item ID. A move that collapses or reverses its edges SHALL be rejected. Curved walls and faces without a stable wall reference remain outside this requirement.
+
+#### Scenario: Move a diagonal wall twice
+- **WHEN** a user pulls a diagonal wall of an XZ triangular extrusion and then pushes the same wall inward
+- **THEN** both operations reference the same source span, the opposite end planes stay fixed, and valid changes to the earlier triangle rebuild the wall moves
+
 #### Scenario: Explain an unsupported face
 - **WHEN** a user selects one unsupported solid face and clicks Extrude
 - **THEN** a top-center hint explains what can be extruded and no draft is opened

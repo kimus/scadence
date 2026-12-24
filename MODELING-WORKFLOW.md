@@ -12,7 +12,7 @@ This guide describes the intended interaction, not the current implementation or
 
 ## Drawing tools
 
-Start with **Line**, **Rectangle**, and **Slot**. **L** arms Line; **R** arms Rectangle. Line commits each segment independently and starts the next at its linked endpoint. Escape ends the chain without removing committed segments; Line stays armed to start another chain. Sketch shortcuts apply over the viewport, not while typing in Code or a field. Show the keycap beside each available tool’s name. Tools that are not implemented do not appear in the toolbar.
+Start with **Line**, **Rectangle**, and **Slot**. **L** arms Line, **R** arms Rectangle, and **S** arms Slot. Line commits each segment independently and starts the next at its linked endpoint. Escape ends the chain without removing committed segments; Line stays armed to start another chain. Sketch shortcuts apply over the viewport, not while typing in Code or a field. Show the keycap beside each available tool’s name. Tools that are not implemented do not appear in the toolbar.
 
 The active tool button has a **white background and dark icon**; inactive buttons stay dark, with a subtler hover highlight. A tool with modes has a small chevron and a dimmed current-mode label below its name. Update the label immediately whether the mode is chosen from the submenu or with a shortcut. Floating submenus dismiss on outside click.
 
@@ -38,6 +38,17 @@ When Rectangle is already armed and no point has been placed, repeated **R** cyc
 
 The references also show **A** Arc, **I** Spline, **C** Circle, **G** Polygon, **P** Project, and **T** Trim. Treat these as candidates for those tools when added, not as first-pass features.
 
+### Slot and Linear Pattern
+
+Slot starts at its center point. The second pick sets direction and the center
+of one rounded end; the third sets width perpendicular to that axis. Use the
+dimension fields to type an exact width and end-to-end length. Hold Shift
+during the second pick to keep the axis horizontal or vertical.
+
+Linear Pattern appears for one selected solid body. Enter repeat counts and
+spacing on X, Y, and Z, then create the pattern as one undoable edit. Count
+includes the original; axes with a count of one do not repeat.
+
 ## Sketch colors, snapping, and selection
 
 While a drawing tool is active, use a **white crosshair** over the viewport and an orange draft. After commit, show blue sketch lines with **no fill while editing**. Use hollow blue rings for corners and endpoints, small purple midpoint markers, and distinct shapes for other snap sites. The active sketch has a green **local (0, 0) origin** snap; if it coincides with another marker, show just the origin there.
@@ -59,6 +70,6 @@ Hover picks the enclosed region under the pointer, not every drawing that contri
 
 ## Decisions to settle before implementation
 
-- **Face references:** Scadence currently supports XY and offset XY sketches. World XZ/YZ planes need language support. Named box faces already have stable references; other planar patches are currently viewport selections only. Decide whether an attached sketch follows a moved face or stays at its original world position. Recommended: follow the named face and report a missing reference rather than silently reattaching. Keep arbitrary persistent face attachment separate until it has stable references.
+- **Face references:** Scadence supports XY, XZ, and YZ sketches with world-space origins. Named box faces already have stable references; other planar patches are currently viewport selections only. Decide whether an attached sketch follows a moved face or stays at its original world position. Recommended: follow the named face and report a missing reference rather than silently reattaching. Keep arbitrary persistent face attachment separate until it has stable references.
 
 Defer Units & Grid controls, arbitrary planes and face references, and a general constraint solver. Capture implementation in smaller changes once the remaining behavior is settled.
