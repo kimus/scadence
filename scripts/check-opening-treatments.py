@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory() as work:
     picked = run(tmp, '50-rims', all_slots, 2.45)
     assert selection(picked) == '200 edges' and item(picked, 'model-chamfer') and item(picked, 'model-fillet')
     apply = all_slots + [tap(2.40, 'model-chamfer')] + field(2.83, 'chamfer-distance', '0.6')
-    done = run(tmp, 'batch-chamfer', apply + [dict(t=4.10, menu='file-save')], 6.2)
+    # The committed 50-rim Boolean can outlast the other fixtures in a debug build.
+    done = run(tmp, 'batch-chamfer', apply + [dict(t=4.10, menu='file-save')], 12.)
     code = board.read_text()
     assert code.count(' = chamfer(')==1 and code.count('cut: result_')==50, code
     assert any((e.get('text') or '').startswith('Rendered ') for e in done), [e.get('text') for e in done if 'render' in (e.get('text') or '').lower()]
