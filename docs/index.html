@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Scadence is native parametric CAD for quick direct modeling, editable history, and source you can change. Built in Rust with Rune, macOS first.">
+  <meta name="color-scheme" content="dark">
+  <title>Scadence — Native CAD with editable history</title>
+  <link rel="icon" href="assets/scadence.svg" type="image/svg+xml">
+  <style>
+    :root {
+      font-family: system-ui, sans-serif;
+      color: #eef4fa;
+      background: #10161d;
+      --muted: #aab9c7;
+      --line: #334455;
+      --surface: #17212b;
+      --link: #8ce2ff;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.6; }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1, h2, h3 { line-height: 1.12; }
+    a { color: var(--link); text-underline-offset: .2em; }
+    a:hover { color: #d3f4ff; }
+    a:focus-visible, pre:focus-visible { outline: 2px solid var(--link); outline-offset: 4px; }
+    .wrap { width: min(100% - 2.5rem, 76rem); margin-inline: auto; }
+    header { border-bottom: 1px solid var(--line); }
+    header .wrap, nav { display: flex; align-items: center; gap: 1.15rem; flex-wrap: wrap; }
+    header .wrap { justify-content: space-between; min-height: 4.25rem; padding-block: .6rem; }
+    .brand { display: inline-flex; gap: .55rem; align-items: center; color: inherit; text-decoration: none; font-weight: 700; }
+    .brand img { width: 2.2rem; height: 2.2rem; }
+    nav { font-size: .9rem; }
+    .hero {
+      padding-block: clamp(2.5rem, 7vw, 6rem);
+      background: radial-gradient(ellipse at 68% 34%, #1b3649 0%, #10161d 66%);
+      border-bottom: 1px solid var(--line);
+    }
+    .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: center; gap: clamp(1.75rem, 4vw, 3.75rem); }
+    .eyebrow { color: var(--link); font-size: .76rem; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; margin-bottom: .8rem; }
+    h1 { font-size: clamp(2.2rem, 4.3vw, 4rem); letter-spacing: -.045em; }
+    h1 span { display: block; }
+    .lead { margin-top: 1rem; color: var(--muted); font-size: clamp(1rem, 1.4vw, 1.16rem); max-width: 40ch; }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-block: 1.45rem 1.1rem; }
+    .button { padding: .56rem .9rem; border: 1px solid var(--line); border-radius: .45rem; color: inherit; text-decoration: none; font-weight: 650; }
+    .button.primary { background: #9de8ff; border-color: #9de8ff; color: #092134; }
+    .button.primary:hover { background: #d3f4ff; }
+    .platforms, figcaption { color: var(--muted); font-size: .85rem; }
+    .platforms strong { color: #e6eff9; }
+    figure img { display: block; width: 100%; height: auto; border: 1px solid #456077; border-radius: .55rem; box-shadow: 0 1.25rem 3rem #080c12a0; }
+    figcaption { margin-top: .65rem; }
+    section:not(.hero) { padding-block: clamp(2.5rem, 5vw, 4.75rem); }
+    h2 { font-size: clamp(1.8rem, 3.3vw, 2.75rem); letter-spacing: -.035em; }
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; list-style: none; padding: 0; margin: 1.5rem 0 0; }
+    .steps li, pre { border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); }
+    .steps li { padding: 1.2rem; }
+    .step-number { color: var(--link); font: .85rem ui-monospace, monospace; }
+    .steps h3 { margin-top: .55rem; font-size: 1.2rem; }
+    .steps p { margin-top: .6rem; color: var(--muted); }
+    .language { border-block: 1px solid var(--line); background: #121b25; }
+    .language .wrap { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 2rem; }
+    .language p, .compatibility p { margin-top: .75rem; color: var(--muted); max-width: 62ch; }
+    pre { margin: 0; padding: clamp(1rem, 3vw, 1.65rem); overflow-x: auto; color: #dae8f7; font: .91rem/1.7 ui-monospace, Menlo, monospace; }
+    code { font-family: ui-monospace, Menlo, monospace; }
+    .kw { color: #9de8ff; }
+    .value { color: #f5cd9f; }
+    footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .88rem; padding-block: 1.5rem; }
+    @media (max-width: 52rem) {
+      .hero .wrap, .language .wrap { grid-template-columns: 1fr; }
+      .steps { grid-template-columns: 1fr; }
+      .wrap { width: min(100% - 2rem, 76rem); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="assets/scadence.svg" alt="">Scadence</a>
+      <nav aria-label="Main">
+        <a href="#workflow">Workflow</a>
+        <a href="#language">Language</a>
+        <a href="https://github.com/kimus/scadence">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main id="top">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <div>
+          <p class="eyebrow">Native parametric CAD</p>
+          <h1 id="hero-title"><span>Model directly.</span> <span>Keep the history.</span></h1>
+          <p class="lead">Sketch and shape parts in the viewport, revise a step in History, or change the expressions in the Scadence language. It’s all the same editable <code>.scadence</code> model.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/kimus/scadence/releases">Download for macOS</a>
+            <a class="button" href="#build">Build locally</a>
+          </div>
+          <p class="platforms"><strong>Built in Rust with Rune. No Electron, no webview.</strong><br>macOS first. Windows, Linux, iOS, and Android are on the roadmap.</p>
+        </div>
+        <figure>
+          <img src="assets/pegboard-history.png" width="1600" height="1133" alt="Scadence viewport showing a finished pegboard with three slot openings highlighted and the 0.6 mm bevel step expanded in History.">
+          <figcaption>A 200 × 200 mm pegboard with 50 staggered slots, built in the viewport. One editable History step bevels all 50 front openings.</figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="wrap" id="workflow" aria-labelledby="workflow-title">
+      <p class="eyebrow">One model, three ways to work</p>
+      <h2 id="workflow-title">Start anywhere. Keep editing.</h2>
+      <ol class="steps">
+        <li><span class="step-number" aria-hidden="true">01</span><h3>Viewport</h3><p>Sketch on a world plane or a named box face. Extrude a profile, push or pull a supported face, and treat edges without opening Code.</p></li>
+        <li><span class="step-number" aria-hidden="true">02</span><h3>History</h3><p>Change a distance, radius, or pattern count after you place it. A direct edit becomes a step you can revisit, not a change you have to redo by hand.</p></li>
+        <li><span class="step-number" aria-hidden="true">03</span><h3>Scadence language</h3><p>Open Code to see what the viewport wrote, express dimensions as formulas, or expose values in the Parameters panel.</p></li>
+      </ol>
+    </section>
+    <section class="language" id="language" aria-labelledby="language-title">
+      <div class="wrap">
+        <div>
+          <p class="eyebrow">The Scadence language</p>
+          <h2 id="language-title">The source is the model.</h2>
+          <p>The declarative, JavaScript-like language describes sketches, solids, and parametric operations. This is one of the two patterns from the pegboard above: five by five copies of the slot cutter.</p>
+          <p><a href="https://github.com/kimus/scadence/blob/main/examples/pegboard-finished.scadence">View the pegboard model</a></p>
+        </div>
+        <pre tabindex="0" aria-label="Excerpt from the pegboard model"><code><span class="kw">const</span> pattern_3 = pattern(body_2, {
+  type: <span class="value">"linear"</span>,
+  x: { count: <span class="value">5</span>, spacing: <span class="value">40</span> },
+  y: { count: <span class="value">5</span>, spacing: <span class="value">40</span> }
+});</code></pre>
+      </div>
+    </section>
+    <section class="language" id="build" aria-labelledby="build-title">
+      <div class="wrap">
+        <div>
+          <p class="eyebrow">Try the public source</p>
+          <h2 id="build-title">Build locally</h2>
+          <p>On macOS, install Rustup, Git, CMake, a C++ compiler, and <a href="https://github.com/casey/just">just</a>. Then clone the repository and launch the app.</p>
+          <p>Apple silicon ZIPs are attached to <a href="https://github.com/kimus/scadence/releases">published releases</a>. They are ad hoc signed, not notarized. If no release is listed, use the local build.</p>
+          <p>The screenshot and pegboard show the current development workflow. The public default branch may not yet support all the operations pictured.</p>
+        </div>
+        <pre tabindex="0" aria-label="Build and launch Scadence"><code>git clone https://github.com/kimus/scadence.git
+cd scadence
+just dev</code></pre>
+      </div>
+    </section>
+    <section class="wrap compatibility" aria-labelledby="compatibility-title">
+      <h2 id="compatibility-title">Already working in OpenSCAD?</h2>
+      <p>Open and edit <code>.scad</code> files with live, in-process <a href="https://github.com/matthova/openrscad">OpenRSCAD</a> preview. No separate OpenSCAD installation is needed. Viewport modeling and editable History use the native <code>.scadence</code> format; opening a <code>.scad</code> file doesn’t convert it to visual modeling steps.</p>
+    </section>
+  </main>
+  <footer><div class="wrap">Scadence is experimental and MIT-licensed. <a href="https://github.com/kimus/scadence">Scadence on GitHub</a></div></footer>
+</body>
+</html>

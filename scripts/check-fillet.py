@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert any(e.get("text") == "top · front" for e in edited)
     assert any((e.get("text") or "").startswith("Rendered ") for e in edited)
 
-    example = Path(".data/example/fillet-box.scadence").resolve()
+    example = Path("examples/fillet-box.scadence").resolve()
     open_round = [dict(t=.15, menu="file-open"), event(.35, "file-dialog", path=str(example))]
     rounded_box = run(tmp, "all-edges", open_round, 1.7, "target/fillet-box.png")
     assert item(rounded_box, "model-item-block")["label"] == "Rounded box"

@@ -850,7 +850,7 @@ impl<'a> Tokens<'a> {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../.data/example/visual-plate.scadence");
+    const EXAMPLE: &str = include_str!("../../../examples/visual-plate.scadence");
 
     #[test]
     fn edits_and_lowers_without_losing_source_or_geometry() {
@@ -953,7 +953,7 @@ mod tests {
 
     #[test]
     fn box_and_plate_render_as_distinct_bodies() {
-        let source = include_str!("../../../.data/example/plate-and-fixture.scadence");
+        let source = include_str!("../../../examples/plate-and-fixture.scadence");
         let model = read(source).unwrap();
         assert_eq!(model.features.len(), 2);
         let rendered = crate::render_model(source, None).result.unwrap();

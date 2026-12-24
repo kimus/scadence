@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as directory:
         1.95)
     assert absent(blank, "model-solid-selection")
 
-    pegboard = Path(".data/example/skadis-pegboard.scadence").resolve()
+    pegboard = Path("examples/skadis-pegboard.scadence").resolve()
     first_tab = next(e["key"] for e in opened if e.get("role") == "tab")
     opened_two = run(tmp, "second-tab", start + appearance() + [dict(t=1.65, menu="file-open"),
                      event(1.89, "file-dialog", path=str(pegboard)), tap(2.32, first_tab)], 2.7)

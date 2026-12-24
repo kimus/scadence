@@ -1,0 +1,26 @@
+name: macOS release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Install license report tool
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      - name: Build and verify Apple silicon archive
+        run: bash scripts/package-macos-release.sh
+      - name: Attach archive to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" target/Scadence-macOS-arm64.zip --repo "$GITHUB_REPOSITORY" --clobber

@@ -135,7 +135,7 @@ pub(super) fn read_boolean(
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../../.data/example/subtract-pocket.scadence");
+    const EXAMPLE: &str = include_str!("../../../../examples/subtract-pocket.scadence");
 
     fn volume(mesh: &scadence_viewport::Mesh) -> f64 {
         mesh.indices
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn intersect_keeps_overlap_and_can_retain_the_complement() {
-        let source = include_str!("../../../../.data/example/intersect-overlap.scadence");
+        let source = include_str!("../../../../examples/intersect-overlap.scadence");
         let model = read(source).unwrap();
         assert_eq!(model.feature("body_1").unwrap().binding, "overlap");
         assert_eq!(model.feature("body_1").unwrap().body.name, "Overlap");

@@ -2,7 +2,7 @@
 
 > Historical planning handoff: the external OpenSCAD CLI and STL preview
 > assumptions below were superseded by the in-process OpenRSCAD backend.
-> See [ARCHITECTURE.md](ARCHITECTURE.md) for the current design.
+> See [architecture notes](architecture.md) for the current design.
 
 This file is the historical handoff for continuing Scadence from the repository root.
 
@@ -105,9 +105,11 @@ scadence/
 │   ├── viewport/     mesh data, camera and GPU rendering
 │   └── workspace/    projects, files, tabs and lifecycle
 ├── .github/workflows/ci.yml
-├── ARCHITECTURE.md
-├── ROADMAP.md
-├── PLAN.md
+├── docs/
+│   ├── architecture.md
+│   ├── modeling-workflow.md
+│   ├── plan.md
+│   └── roadmap.md
 ├── README.md
 └── justfile
 ```
@@ -280,7 +282,7 @@ and element tree. For the render pipeline, test at least:
 
 Use this opening request:
 
-> Continue building Scadence from `PLAN.md`. First inspect the repository and
+> Continue building Scadence from `docs/plan.md`. First inspect the repository and
 > current Git status, verify the Rune pin and compile the existing scaffold.
 > Complete Milestone 0, including a running macOS window and checks, before
 > starting the OpenSCAD render pipeline.

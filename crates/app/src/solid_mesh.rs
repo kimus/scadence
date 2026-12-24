@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn filleted_box_keeps_flat_faces_and_selects_the_whole_rounded_band() {
         let mesh = &scadence_openscad::render_model(
-            include_str!("../../../.data/example/fillet-box.scadence"),
+            include_str!("../../../examples/fillet-box.scadence"),
             None,
         )
         .result

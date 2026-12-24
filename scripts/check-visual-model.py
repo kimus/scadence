@@ -154,7 +154,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert by_key(shown, "model-item-eye-sketch")["label"] == "Hide Sketch 01"
 
     multi = tmp / "multi.scadence"
-    multi.write_text(Path(".data/example/visual-plate.scadence").read_text())
+    multi.write_text(Path("examples/visual-plate.scadence").read_text())
     start_multi = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(multi))]
     box = [tap(.75, "model-box"), event(.96, "tap", x=915, y=495),
            tap(1.23, "model-history-toggle"), tap(1.48, "history-body-body_2")]
@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'body_2: { name: "Fixture", visible: false }' in multi.read_text()
 
     split_path = tmp / "split.scadence"
-    pre_split = Path(".data/example/split-plate.scadence").read_text().split("const { negative:", 1)[0]
+    pre_split = Path("examples/split-plate.scadence").read_text().split("const { negative:", 1)[0]
     split_path.write_text(pre_split + 'view({ items: { body_1: { name: "Plate" }, fixture: { name: "Fixture" } } });\n')
     start_split = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(split_path))]
     select_split = [tap(.75, "model-item-body"), tap(1.05, "model-split")]
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert has_text(bad_split, "Last good preview (stale)") and has_text(bad_split, "no longer crosses")
 
     pocket_path = tmp / "pocket.scadence"
-    before_cut = Path(".data/example/subtract-pocket.scadence").read_text().split("const { result:", 1)[0]
+    before_cut = Path("examples/subtract-pocket.scadence").read_text().split("const { result:", 1)[0]
     pocket_path.write_text(before_cut + 'view({ items: { body_1: { name: "Plate" }, cutter: { name: "Pocket cutter" } } });\n')
     start_pocket = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(pocket_path))]
     subtract = [tap(.75, "model-item-body"), tap(1.05, "model-subtract"),
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert by_key(reopened_pocket, "model-item-eye-removed_1")["label"] == "Show Pocket offcut"
 
     overlap_path = tmp / "overlap.scadence"
-    before_intersect = Path(".data/example/intersect-overlap.scadence").read_text().split("const { result:", 1)[0]
+    before_intersect = Path("examples/intersect-overlap.scadence").read_text().split("const { result:", 1)[0]
     overlap_path.write_text(before_intersect + 'view({ items: { body_1: { name: "Plate" }, cutter: { name: "Cutter" } } });\n')
     start_overlap = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(overlap_path))]
     intersect = [tap(.75, "model-item-body"), tap(1.05, "model-intersect"),
@@ -247,7 +247,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert has_text(stale_overlap, "Last good preview (stale)") and has_text(stale_overlap, "bodies do not overlap")
 
     pegboard_path = tmp / "pegboard.scadence"
-    pegboard_source = Path(".data/example/skadis-pegboard.scadence").read_text()
+    pegboard_source = Path("examples/skadis-pegboard.scadence").read_text()
     pegboard_path.write_text(pegboard_source)
     open_pegboard = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(pegboard_path))]
     wider_pegboard = pegboard_source.replace("holes_x = parameter(5,", "holes_x = parameter(6,")

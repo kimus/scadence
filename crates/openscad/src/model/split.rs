@@ -208,7 +208,7 @@ fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) ->
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../../.data/example/split-plate.scadence");
+    const EXAMPLE: &str = include_str!("../../../../examples/split-plate.scadence");
 
     fn z_bounds(source: &str, id: &str) -> (f32, f32) {
         let output = crate::render_model(source, None).result.unwrap();

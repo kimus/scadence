@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scadence_viewport::Mesh;
 
-const EXAMPLE: &str = include_str!("../../../../.data/example/skadis-pegboard.scadence");
+const EXAMPLE: &str = include_str!("../../../../examples/skadis-pegboard.scadence");
 
 #[test]
 fn pegboard_widens_and_adds_ten_open_through_slots() {
