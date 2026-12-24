@@ -242,9 +242,11 @@ openings on one body; the amount applies to all of them in one History step.
 
 On supported edge selections, drag the two-way handle **outward to Fillet**
 or **inward to Chamfer**. Crossing zero changes the operation. **Enter**
-applies the current valid preview, and **Esc** cancels. Selecting the body
-or one of its faces offers **Edit Latest Fillet/Chamfer** when its most recent
-step is an edge treatment. Earlier treatments remain editable in History.
+applies the current valid preview, and **Esc** cancels. Click a face made
+by a treatment and choose **Edit Fillet** or **Edit Chamfer** to update
+that exact step, even if another treatment followed it. When a face can't
+be tied to one step, use **History**. Selecting the whole body still offers
+**Edit Latest Fillet/Chamfer** when its most recent step is a treatment.
 
 On solids, hover to see a planar face's cyan perimeter. Click to select that
 face, or double-click to select its whole body. Cyan marks both hover and selection. **Shift-click** toggles a face;

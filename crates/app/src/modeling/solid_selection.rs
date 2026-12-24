@@ -15,6 +15,7 @@ pub(super) struct Selection {
     edges: BTreeSet<(String, Edge)>,
     regions: BTreeSet<(String, usize)>,
     opening_batch: Vec<model::SlotRim>,
+    treatment_face: Option<String>,
 }
 
 enum ViewportHit<'a> {
@@ -195,6 +196,7 @@ pub fn preview_replaced(tab: &mut Tab) {
     tab.model_ui.before_solid_press = None;
     clear_hover(tab);
     tab.model_ui.selection.faces.clear();
+    tab.model_ui.selection.treatment_face = None;
     tab.model_ui.selection.edges.clear();
     tab.model_ui.selection.opening_batch.clear();
     tab.model_ui.selection.regions.clear();
@@ -393,6 +395,7 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2], shift: bool, count:
         }
     });
     tab.model_ui.selection.press(pressed, shift, double);
+    tab.model_ui.selection.treatment_face = treatment_for_face(tab).map(str::to_owned);
     tab.model_ui.inspected_extrude = None;
 }
 
@@ -577,7 +580,7 @@ pub(super) fn treatment_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3])> {
     (length > 1e-8).then(|| (point, direction.map(|v| v / length)))
 }
 
-pub(super) fn selected_solid_owner(tab: &Tab) -> Option<&str> {
+pub(super) fn selected_solid_owner(tab: &Tab) -> Option<(&str, Option<usize>)> {
     let selection = &tab.model_ui.selection;
     if !current(tab)
         || !selection.regions.is_empty()
@@ -587,11 +590,34 @@ pub(super) fn selected_solid_owner(tab: &Tab) -> Option<&str> {
     {
         return None;
     }
-    let id = selection
-        .bodies
-        .first()
-        .or_else(|| selection.faces.first().map(|(id, _)| id))?;
-    (!tab.model_ui.hidden_bodies.contains(id)).then_some(id.as_str())
+    let (id, patch) = if let Some((id, patch)) = selection.faces.first() {
+        (id, Some(*patch))
+    } else {
+        (selection.bodies.first()?, None)
+    };
+    (!tab.model_ui.hidden_bodies.contains(id)).then_some((id.as_str(), patch))
+}
+
+fn treatment_for_face(tab: &Tab) -> Option<&str> {
+    let (id, patch) = selected_solid_owner(tab)?;
+    let patch = patch?;
+    let mesh = tab.preview.solids.get(id)?;
+    let mut matching = tab
+        .preview
+        .treatments
+        .get(id)?
+        .iter()
+        .filter(|view| mesh.face_created_by(patch, &view.before, &view.after));
+    let matching_view = matching.next()?;
+    matching
+        .next()
+        .is_none()
+        .then_some(matching_view.binding.as_str())
+}
+
+pub(super) fn selected_treatment_face(tab: &Tab) -> Option<&str> {
+    selected_solid_owner(tab)?.1?;
+    tab.model_ui.selection.treatment_face.as_deref()
 }
 
 pub(super) fn selected_straight_seams(tab: &Tab) -> Option<(&str, Vec<model::StraightSeam>)> {

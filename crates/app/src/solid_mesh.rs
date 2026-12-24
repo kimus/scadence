@@ -819,42 +819,131 @@ impl Geometry {
     }
 
     pub fn hit(&self, ray: Ray, nearest: f64) -> Option<Hit> {
-        if self.nodes.is_empty() {
-            return None;
-        }
-        let mut best = nearest;
-        let mut triangle = None;
-        // Balanced median splitting bounds the stack even for dense imported geometry.
-        let mut pending = [0; usize::BITS as usize];
-        let mut count = 1;
-        while count != 0 {
-            count -= 1;
-            let node = &self.nodes[pending[count]];
-            if !node.bounds.hits(ray, best) {
-                continue;
-            }
-            if let Some([a, b]) = node.split {
-                pending[count] = a;
-                pending[count + 1] = b;
-                count += 2;
-                continue;
-            }
-            for &i in &self.index[node.range.clone()] {
-                if let Some(depth) = self.triangles[i].depth(ray)
-                    && depth >= ray.minimum
-                    && depth < best
-                {
-                    best = depth;
-                    triangle = Some(i);
-                }
-            }
-        }
-        let i = triangle?;
+        let (i, depth) = nearest_triangle(&self.triangles, &self.index, &self.nodes, ray, nearest)?;
         Some(Hit {
-            depth: best,
+            depth,
             patch: self.triangle_patch[i].filter(|&p| self.patches[p].selectable),
         })
     }
+
+    pub fn face_created_by(
+        &self,
+        patch: usize,
+        before: &SurfaceProbe,
+        after: &SurfaceProbe,
+    ) -> bool {
+        let Some(patch) = self.patches.get(patch).filter(|p| p.selectable) else {
+            return false;
+        };
+        let triangles =
+            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        !triangles.is_empty()
+            && triangles.len() <= 512
+            && triangles.iter().all(|&i| {
+                let triangle = self.triangles[i];
+                let [a, b, c] = triangle.points;
+                // Require interior witnesses across each triangle, not just one
+                // point where two unrelated coplanar faces might overlap.
+                (0..3).all(|corner| {
+                    let position = std::array::from_fn(|j| {
+                        0.2 * (a[j] + b[j] + c[j]) + 0.4 * triangle.points[corner][j]
+                    });
+                    let tolerance = self.tolerance.max(
+                        4. * f64::from(f32::EPSILON)
+                            * position.into_iter().map(f64::abs).fold(1., f64::max),
+                    );
+                    after.has_surface(position, triangle.normal, tolerance)
+                        && !before.has_surface(position, triangle.normal, tolerance)
+                })
+            })
+    }
+}
+
+pub struct SurfaceProbe {
+    triangles: Vec<Triangle>,
+    index: Vec<usize>,
+    nodes: Vec<Node>,
+}
+
+impl SurfaceProbe {
+    pub fn new(mesh: &Mesh) -> Self {
+        let triangles: Vec<_> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|ids| Triangle::new(ids.map(|i| mesh.positions[i as usize].map(f64::from))))
+            .collect();
+        let mut index: Vec<_> = (0..triangles.len()).collect();
+        let mut nodes = Vec::new();
+        if !index.is_empty() {
+            build_index(&triangles, &mut index, 0, &mut nodes);
+        }
+        Self {
+            triangles,
+            index,
+            nodes,
+        }
+    }
+
+    fn has_surface(&self, p: Point, n: Point, tolerance: f64) -> bool {
+        let offset = 4. * tolerance;
+        let ray = Ray {
+            origin: std::array::from_fn(|i| p[i] + n[i] * offset),
+            direction: n.map(|v| -v),
+            minimum: 0.,
+        };
+        nearest_triangle(
+            &self.triangles,
+            &self.index,
+            &self.nodes,
+            ray,
+            offset + tolerance,
+        )
+        .is_some_and(|(i, depth)| {
+            (offset - depth).abs() <= tolerance && dot(self.triangles[i].normal, n) > 0.9999
+        })
+    }
+}
+
+fn nearest_triangle(
+    triangles: &[Triangle],
+    index: &[usize],
+    nodes: &[Node],
+    ray: Ray,
+    nearest: f64,
+) -> Option<(usize, f64)> {
+    if nodes.is_empty() {
+        return None;
+    }
+    let mut best = nearest;
+    let mut triangle = None;
+    // Balanced median splitting bounds the stack even for dense imported geometry.
+    let mut pending = [0; usize::BITS as usize];
+    let mut count = 1;
+    while count != 0 {
+        count -= 1;
+        let node = &nodes[pending[count]];
+        if !node.bounds.hits(ray, best) {
+            continue;
+        }
+        if let Some([a, b]) = node.split {
+            pending[count] = a;
+            pending[count + 1] = b;
+            count += 2;
+            continue;
+        }
+        for &i in &index[node.range.clone()] {
+            if let Some(depth) = triangles[i].depth(ray)
+                && depth >= ray.minimum
+                && depth < best
+            {
+                best = depth;
+                triangle = Some(i);
+            }
+        }
+    }
+    Some((triangle?, best))
 }
 
 fn build_index(

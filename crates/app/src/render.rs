@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use rune::Tx;
 use scadence_openscad::{
-    Rendered, TrackedRender, dependency_path, render_model_draft, render_tracked,
+    Rendered, TrackedRender, TreatmentView, dependency_path, render_model_draft,
+    render_model_with_history, render_tracked,
 };
 use scadence_viewport::Mesh;
 
@@ -49,11 +50,46 @@ impl DraftJob {
 struct Job {
     revision: RenderRevision,
     draft: Option<DraftJob>,
-    receiver: Receiver<(TrackedRender, SolidTopology)>,
+    receiver: Receiver<(TrackedRender, RenderViews)>,
     saved_paths: BTreeSet<PathBuf>,
 }
 
 type SolidTopology = BTreeMap<String, Arc<crate::solid_mesh::Geometry>>;
+type TreatmentTopology = BTreeMap<String, Vec<TreatmentSurface>>;
+
+#[derive(Default)]
+struct RenderViews {
+    solids: SolidTopology,
+    treatments: TreatmentTopology,
+}
+
+pub struct TreatmentSurface {
+    pub binding: String,
+    pub before: Arc<crate::solid_mesh::SurfaceProbe>,
+    pub after: Arc<crate::solid_mesh::SurfaceProbe>,
+}
+
+fn treatment_surfaces(views: Vec<TreatmentView>) -> TreatmentTopology {
+    let mut probes = BTreeMap::new();
+    let mut topology = TreatmentTopology::new();
+    for view in views {
+        let mut probe = |mesh: &Arc<Mesh>| {
+            probes
+                .entry(Arc::as_ptr(mesh))
+                .or_insert_with(|| Arc::new(crate::solid_mesh::SurfaceProbe::new(mesh)))
+                .clone()
+        };
+        topology
+            .entry(view.body)
+            .or_default()
+            .push(TreatmentSurface {
+                binding: view.binding,
+                before: probe(&view.before),
+                after: probe(&view.after),
+            });
+    }
+    topology
+}
 
 #[derive(Default)]
 pub struct PreviewResult {
@@ -66,6 +102,7 @@ pub struct PreviewResult {
     pub sketch_revision: Option<RenderRevision>,
     pub bodies: Vec<(String, Arc<Mesh>)>,
     pub solids: SolidTopology,
+    pub treatments: TreatmentTopology,
     pub sketch_walls: BTreeMap<String, Vec<scadence_openscad::model::SketchWall>>,
     pub slot_rims: BTreeMap<String, Vec<scadence_openscad::model::SlotRim>>,
     pub straight_seams: BTreeMap<String, Vec<scadence_openscad::model::StraightSeam>>,
@@ -114,14 +151,14 @@ impl Render {
         if let Some(job) = &self.running {
             let requested = job.revision;
             let draft = job.draft;
-            let (output, solids) = match job.receiver.try_recv() {
+            let (output, views) = match job.receiver.try_recv() {
                 Ok(output) => output,
                 Err(TryRecvError::Disconnected) => (
                     TrackedRender {
                         result: Err("The rendering worker stopped.".into()),
                         dependencies: BTreeSet::new(),
                     },
-                    SolidTopology::new(),
+                    RenderViews::default(),
                 ),
                 Err(TryRecvError::Empty) => {
                     tx.wake_after(WAIT);
@@ -156,7 +193,8 @@ impl Render {
                     let succeeded = output.result.is_ok();
                     tab.preview.finish(requested, output.result);
                     if succeeded {
-                        tab.preview.solids = solids;
+                        tab.preview.solids = views.solids;
+                        tab.preview.treatments = views.treatments;
                         crate::modeling::solid_selection::preview_replaced(tab);
                     }
                     if tab.document.is_model()
@@ -225,7 +263,9 @@ impl Render {
         match std::thread::Builder::new()
             .name("openrscad-render".into())
             .spawn(move || {
-                let output = if model {
+                let mut output = if model && draft.is_none() {
+                    render_model_with_history(&source, path.as_deref())
+                } else if model {
                     render_model_draft(&source, path.as_deref(), probe.as_deref())
                 } else {
                     render_tracked(&source, path.as_deref(), &overrides)
@@ -252,7 +292,13 @@ impl Render {
                 } else {
                     SolidTopology::new()
                 };
-                let _ = send.send((output, solids));
+                let treatments = output
+                    .result
+                    .as_mut()
+                    .ok()
+                    .map(|r| treatment_surfaces(std::mem::take(&mut r.treatment_views)))
+                    .unwrap_or_default();
+                let _ = send.send((output, RenderViews { solids, treatments }));
             }) {
             Ok(_) => {
                 self.running = Some(Job {

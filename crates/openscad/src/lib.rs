@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use openrscad_eval::{FileResolver, LoadedFile, NullResolver};
 use openrscad_geom::{GeomCache, ManifoldKernel};
@@ -26,6 +27,15 @@ pub struct Rendered {
     pub sketch_walls: BTreeMap<String, Vec<model::SketchWall>>,
     pub slot_rims: BTreeMap<String, Vec<model::SlotRim>>,
     pub straight_seams: BTreeMap<String, Vec<model::StraightSeam>>,
+    pub treatment_views: Vec<TreatmentView>,
+}
+
+#[derive(Debug)]
+pub struct TreatmentView {
+    pub body: String,
+    pub binding: String,
+    pub before: Arc<Mesh>,
+    pub after: Arc<Mesh>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +102,33 @@ pub fn render_model(source: &str, path: Option<&Path>) -> TrackedRender {
 
 /// Optionally probe positive-volume overlap for a current draft body, by stable item id.
 pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>) -> TrackedRender {
+    render_model_impl(source, path, probe, false)
+}
+
+/// Committed model preview with bounded geometry snapshots for viewport History editing.
+pub fn render_model_with_history(source: &str, path: Option<&Path>) -> TrackedRender {
+    render_model_impl(source, path, None, true)
+}
+
+fn render_model_impl(
+    source: &str,
+    path: Option<&Path>,
+    probe: Option<&str>,
+    capture: bool,
+) -> TrackedRender {
     tracked(path, |resolver, directory| {
         let model = model::read(source)?;
+        let pairs = if capture {
+            treatment_pairs(&model)
+        } else {
+            Vec::new()
+        };
+        let needed: BTreeSet<_> = pairs
+            .iter()
+            .flat_map(|(_, after, before)| [*after, *before])
+            .collect();
+        let mut snapshots = BTreeMap::new();
+        let mut snapshot_triangles = 0;
         let mut solid = Rendered {
             mesh: Mesh::default(),
             diagnostics: String::new(),
@@ -103,6 +138,7 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             sketch_walls: BTreeMap::new(),
             slot_rims: BTreeMap::new(),
             straight_seams: BTreeMap::new(),
+            treatment_views: Vec::new(),
             step_issues: BTreeMap::new(),
         };
         let parameters = model.parameter_source(source);
@@ -532,7 +568,8 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 _ => None,
             };
             let seam_target = seam_targets.contains(feature.binding.as_str());
-            if !split && kept.is_none() && !model.is_current(feature) && !seam_target {
+            let snapshot = needed.contains(feature.binding.as_str());
+            if !split && kept.is_none() && !model.is_current(feature) && !seam_target && !snapshot {
                 continue;
             }
             let result = render(
@@ -592,6 +629,14 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 if seam_target {
                     seams.insert(feature.binding.as_str(), candidates);
                 }
+            }
+            if snapshot
+                && !result.mesh.is_empty()
+                && result.diagnostics.is_empty()
+                && snapshot_triangles + result.mesh.triangle_count() <= 400_000
+            {
+                snapshot_triangles += result.mesh.triangle_count();
+                snapshots.insert(feature.binding.as_str(), Arc::new(result.mesh.clone()));
             }
             if !model.is_current(feature) {
                 continue;
@@ -683,6 +728,17 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 }
             }
         }
+        solid.treatment_views = pairs
+            .into_iter()
+            .filter_map(|(body, binding, source)| {
+                Some(TreatmentView {
+                    body: body.into(),
+                    binding: binding.into(),
+                    before: snapshots.get(source)?.clone(),
+                    after: snapshots.get(binding)?.clone(),
+                })
+            })
+            .collect();
         Ok(solid)
     })
 }
@@ -740,6 +796,44 @@ pub struct StepIssue {
 
 // Read full-precision values from evaluator IR. OpenSCAD echo truncates to six digits,
 // which can move an otherwise connected junction off its curve.
+fn treatment_pairs(model: &model::Model) -> Vec<(&str, &str, &str)> {
+    let mut pairs = Vec::new();
+    for current in model.bodies().filter(|feature| !feature.body.hidden) {
+        let mut step = current;
+        let mut count = 0;
+        loop {
+            let target = match &step.geometry {
+                model::Geometry::EdgeTreatment { target, .. }
+                | model::Geometry::RimTreatment { target, .. }
+                | model::Geometry::SeamTreatment { target, .. } => {
+                    pairs.push((
+                        current.body.id.as_str(),
+                        step.binding.as_str(),
+                        target.as_str(),
+                    ));
+                    count += 1;
+                    if count >= 8 {
+                        break;
+                    }
+                    target
+                }
+                model::Geometry::Boolean {
+                    op: model::SolidOperation::Subtract,
+                    target,
+                    removed: false,
+                    ..
+                } => target,
+                _ => break,
+            };
+            let Some(previous) = model.by_binding(target) else {
+                break;
+            };
+            step = previous;
+        }
+    }
+    pairs
+}
+
 fn sketch_values(
     parameters: &str,
     fields: &[&str],
@@ -877,6 +971,7 @@ fn render(
         sketch_walls: BTreeMap::new(),
         slot_rims: BTreeMap::new(),
         straight_seams: BTreeMap::new(),
+        treatment_views: Vec::new(),
     })
 }
 

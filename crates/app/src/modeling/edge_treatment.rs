@@ -97,7 +97,7 @@ pub(super) fn start(tab: &mut Tab, kind: model::EdgeTreatment, tx: &mut Tx) {
     tx.focus_when_shown(format!("{}-{}", kind.call(), kind.field_key()), true);
 }
 
-pub(super) fn latest<'a>(
+pub(super) fn editable<'a>(
     tab: &Tab,
     model: &'a model::Model,
 ) -> Option<(
@@ -105,8 +105,12 @@ pub(super) fn latest<'a>(
     model::EdgeTreatment,
     std::ops::Range<usize>,
 )> {
-    let owner = solid_selection::selected_solid_owner(tab)?;
-    let feature = model.feature(owner)?;
+    let (owner, patch) = solid_selection::selected_solid_owner(tab)?;
+    let feature = if patch.is_some() {
+        model.by_binding(solid_selection::selected_treatment_face(tab)?)?
+    } else {
+        model.feature(owner)?
+    };
     match &feature.geometry {
         model::Geometry::EdgeTreatment { kind, amount, .. }
         | model::Geometry::SeamTreatment { kind, amount, .. }
@@ -117,14 +121,14 @@ pub(super) fn latest<'a>(
     }
 }
 
-pub(super) fn edit_latest(tab: &mut Tab, tx: &mut Tx) {
+pub(super) fn edit_selected(tab: &mut Tab, tx: &mut Tx) {
     if !solid_selection::idle(tab) {
         return;
     }
     let Ok(model) = model::read(&tab.document.edit.text) else {
         return;
     };
-    let Some((feature, kind, span)) = latest(tab, &model) else {
+    let Some((feature, kind, span)) = editable(tab, &model) else {
         return;
     };
     let mut amount = TextEdit::new(&tab.document.edit.text[span.clone()]);

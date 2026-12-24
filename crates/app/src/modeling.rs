@@ -661,7 +661,7 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock;
     };
     if solid_selection::idle(tab)
-        && let Some((_, kind, _)) = edge_treatment::latest(tab, &model)
+        && let Some((_, kind, _)) = edge_treatment::editable(tab, &model)
     {
         let glyph = if kind == model::EdgeTreatment::Fillet {
             Glyph::Fillet
@@ -669,13 +669,24 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             Glyph::Chamfer
         };
         dock = dock.child(
-            action(format!("Edit Latest {}", kind.label()), glyph)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(tab) = s.tabs.get_mut(id) {
-                        edge_treatment::edit_latest(tab, tx);
-                    }
-                })
-                .build(kit, "model-edit-edge-treatment"),
+            action(
+                format!(
+                    "Edit {}{}",
+                    if solid_selection::selected_treatment_face(tab).is_some() {
+                        ""
+                    } else {
+                        "Latest "
+                    },
+                    kind.label()
+                ),
+                glyph,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(tab) = s.tabs.get_mut(id) {
+                    edge_treatment::edit_selected(tab, tx);
+                }
+            })
+            .build(kit, "model-edit-edge-treatment"),
         );
     }
     let rim = solid_selection::idle(tab)
