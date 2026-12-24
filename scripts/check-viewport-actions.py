@@ -76,9 +76,10 @@ with tempfile.TemporaryDirectory() as directory:
     plain = run(tmp, "open", start, 1.15)
     rect = element(plain, "preview-surface")["rect"]
     cx, cy = center(rect)
-    assert element(plain, "model-sketch-line") and absent(plain, "model-split")
+    assert element(plain, "model-sketch") and absent(plain, "model-split")
     code_button = element(plain, "model-code")["rect"]
-    for name in ["model-extrude", "model-sketch-line", "model-pick-faces", "model-box"]:
+    assert absent(plain, "model-pick-faces")
+    for name in ["model-extrude", "model-sketch", "model-solids"]:
         icon = element(plain, name)["rect"]
         label = element(plain, name + "-label")
         assert icon[2:] == code_button[2:]
@@ -86,18 +87,24 @@ with tempfile.TemporaryDirectory() as directory:
         assert abs(center(label["rect"])[1] - center(icon)[1]) < 1
 
     orbit = event(.75, "drag", x=cx + 100, y=cy + 90, dx=30, dy=-18, dur=.25)
-    selection = start + [orbit, tap(1.16, "model-pick-faces"), event(1.39, "tap", x=cx, y=cy)]
+    selection = start + [orbit, event(1.39, "tap", x=cx, y=cy)]
     picked = run(tmp, "picked", selection, 1.6)
-    assert element(picked, "model-commit-faces")["label"] == "Extrude (1)"
-    assert element(picked, "model-cancel-faces")["label"] == "Deselect All"
-    draft_steps = selection + [tap(1.65, "model-commit-faces")]
+    assert element(picked, "model-solid-selection")["text"] == "1 sketch region"
+    draft_steps = selection + [tap(1.65, "model-extrude")]
     draft = run(tmp, "draft", draft_steps + [menu(2.35, "file-save")], 2.85)
     arrow = center(element(draft, "model-extrude-arrow")["rect"])
     expected_tip = project(rect, [0, 0, 10], -.2, -.83)
     assert math.dist(arrow, expected_tip) < 1  # The arrow still uses the oblique camera.
     assert distance(draft) == 10
     assert absent(draft, "model-extrude-status")
+    assert absent(draft, "model-apply-extrude") and absent(draft, "model-cancel-extrude")
     assert absent(draft, "model-item-body") and model.read_text() == source
+    stepped = run(tmp, "step-distance", draft_steps + [tap(2.15, "model-extrude-distance-up")], 2.65)
+    assert distance(stepped) == 12 and absent(stepped, "model-item-body")
+    assert model.read_text() == source
+    restored_step = run(tmp, "step-back", draft_steps + [tap(2.15, "model-extrude-distance-up"),
+                        tap(2.41, "model-extrude-distance-down")], 2.84)
+    assert distance(restored_step) == 10 and absent(restored_step, "model-item-body")
 
     typing = draft_steps + [dict(t=2.1, focus_key="input"), event(2.2, "key", name="a", cmd=True),
                             event(2.3, "paste", text="18")]
@@ -112,13 +119,14 @@ with tempfile.TemporaryDirectory() as directory:
 
     drag = event(2.2, "drag", x=arrow[0], y=arrow[1], dx=0, dy=-42, dur=.27)
     dragged = run(tmp, "drag", draft_steps + [drag], 2.95)
-    assert distance(dragged) > 18 and model.read_text() == source
+    assert distance(dragged) > 18 and distance(dragged) % 2 == 0 and model.read_text() == source
     committed = run(tmp, "commit", draft_steps + [drag] + enter_value(2.8, "16.5")
                     + [menu(3.55, "file-save")], 4.1)
     saved = model.read_text()
     assert saved.count("extrude(layout.face(") == 1 and "distance: 16.5" in saved
     assert "result:" not in saved and saved.index("const body_1 = extrude") < saved.index("view(")
-    assert element(committed, "history-extrusion") and absent(committed, "model-extrude-arrow")
+    assert element(committed, "history-extrusion")["label"].startswith("Extrude ·")
+    assert absent(committed, "history-distance") and absent(committed, "model-extrude-arrow")
     reopened = run(tmp, "reopen", start + [tap(.9, "model-item-body")], 1.6)
     assert element(reopened, "model-split") and absent(reopened, "model-pick-faces")
 
@@ -130,8 +138,25 @@ with tempfile.TemporaryDirectory() as directory:
                     menu(3.1, "file-save")], 3.55)
     assert absent(cancelled, "model-extrude-distance") and absent(cancelled, "model-item-body")
     assert model.read_text() == source
-    explicit = run(tmp, "cancel-button", draft_steps + [tap(2.2, "model-cancel-extrude")], 2.65)
-    assert absent(explicit, "model-extrude-distance")
+    tabbed = run(tmp, "confirm-tab", typing + [event(2.63, "key", name="Tab")], 3.2)
+    assert absent(tabbed, "model-extrude-distance") and element(tabbed, "model-item-body")
+    outside = [event(2.63, "tap", x=cx + 175, y=cy + 125)]
+    clicked = run(tmp, "click-outside", typing + outside, 3.2)
+    assert distance(clicked) == 18 and absent(clicked, "model-item-body")
+    orbit_draft = event(2.88, "drag", x=cx + 175, y=cy + 125, dx=40, dy=25, dur=.28)
+    orbited = run(tmp, "orbit-draft", typing + outside + [orbit_draft], 3.55)
+    tip_after_orbit = center(element(orbited, "model-extrude-arrow")["rect"])
+    assert math.dist(tip_after_orbit, center(element(clicked, "model-extrude-arrow")["rect"])) > 2
+    pan_draft = event(3.43, "drag", x=cx + 175, y=cy + 125, dx=50, dy=-25, dur=.28, button="secondary")
+    panned = run(tmp, "pan-draft", typing + outside + [orbit_draft, pan_draft, menu(3.98, "file-save")], 4.35)
+    assert math.dist(center(element(panned, "model-extrude-arrow")["rect"]),
+                     (tip_after_orbit[0] + 50, tip_after_orbit[1] - 25)) < 1
+    assert distance(panned) == 18 and absent(panned, "model-item-body") and model.read_text() == source
+    invalid_outside = [dict(t=2.1, focus_key="input"), event(2.2, "key", name="a", cmd=True),
+                       event(2.3, "paste", text="-2")] + outside
+    invalid = run(tmp, "reject-outside", draft_steps + invalid_outside, 3.2)
+    assert element(invalid, "model-extrude-status")["text"] == "Enter a positive distance"
+    assert absent(invalid, "model-item-body")
     other = tmp / "other.scadence"
     other.write_text("// scadence-model:1\n")
     switched = run(tmp, "switch-away-from-draft", draft_steps + [drag, menu(2.52, "file-open"),
@@ -143,7 +168,7 @@ with tempfile.TemporaryDirectory() as directory:
     # An active offset sketch supplies the box plane, even after orbiting in placement mode.
     elevated = source.replace("sketch({ drawings:", "sketch({ plane: plane({ origin: [0,0,4], directions: XY_DIRECTIONS }), drawings:")
     model.write_text(elevated)
-    armed = start + [tap(.7, "model-item-sketch"), tap(.92, "model-box"),
+    armed = start + [event(.7, "tap", x=cx, y=cy), tap(.85, "model-solids"), tap(1., "model-box"),
                      event(1.17, "drag", x=cx + 100, y=cy + 90, dx=25, dy=-12, dur=.24)]
     unplaced = run(tmp, "arm-box", armed + [menu(1.65, "file-save")], 2.1)
     assert absent(unplaced, "model-item-body") and model.read_text() == elevated
@@ -157,17 +182,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert element(placed, "model-item-body")
 
     model.write_text(source)
-    edge_on = run(tmp, "edge-on-box", start + [tap(.85, "model-box"),
+    edge_on = run(tmp, "edge-on-box", start + [tap(.66, "model-solids"), tap(.85, "model-box"),
                   event(1.09, "drag", x=cx + 100, y=cy + 90, dx=0, dy=65, dur=.24),
                   event(1.49, "tap", x=cx, y=cy), menu(1.85, "file-save")], 2.3)
     assert element(edge_on, "model-placement-hint")["text"] == "Orbit to see the placement plane"
     assert absent(edge_on, "model-item-body") and model.read_text() == source
-    first_point = start + [tap(.8, "model-sketch-line"), event(1.1, "tap", x=cx - 30, y=cy)]
+    first_point = start + [tap(.69, "model-item-sketch"),
+                           tap(1.02, "model-sketch-line"), event(1.19, "tap", x=cx - 30, y=cy)]
     one_point = run(tmp, "first-line-point", first_point + [menu(1.44, "file-save")], 1.9)
-    assert element(one_point, "model-placement-hint")["text"] == "Pick the line end"
+    assert element(one_point, "sketch-tool-hint")["text"] == "Click the end point."
     assert model.read_text() == source
     line_cancelled = run(tmp, "cancel-line", first_point + [event(1.4, "key", name="Escape"),
-                          event(1.63, "tap", x=cx + 50, y=cy), menu(2.0, "file-save")], 2.35)
-    assert absent(line_cancelled, "model-placement-hint") and model.read_text() == source
+                          event(1.63, "key", name="Escape"), menu(2.0, "file-save")], 2.35)
+    assert absent(line_cancelled, "sketch-tool-hint") and model.read_text() == source
 
 print("Viewport actions: contextual rail, oblique picking, drag/type/commit/cancel, Box placement, and Line cancellation")

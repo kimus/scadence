@@ -3,7 +3,7 @@ use scadence_openscad::{SketchOutline, model::face};
 
 pub(super) struct Pick {
     sketch: String,
-    replace: Option<String>,
+    binding: String,
     revision: crate::document::Revision,
     chosen: BTreeSet<usize>,
     hover: Option<usize>,
@@ -18,7 +18,7 @@ pub(super) fn cancel(tab: &mut Tab) -> bool {
     tab.model_ui.pick.take().is_some()
 }
 
-pub(super) fn begin(tab: &mut Tab, sketch: &str, replace: Option<String>) {
+pub(super) fn begin(tab: &mut Tab, sketch: &str, binding: String) {
     super::cancel_tools(tab);
     tab.model_ui.error = None;
     if let Some(outline) = outline(tab, sketch)
@@ -29,14 +29,14 @@ pub(super) fn begin(tab: &mut Tab, sketch: &str, replace: Option<String>) {
     }
     tab.model_ui.pick = Some(Pick {
         sketch: sketch.into(),
-        replace,
+        binding,
         revision: tab.document.revision(),
         chosen: BTreeSet::new(),
         hover: None,
     });
 }
 
-pub(super) fn controls(tab: &Tab, kit: &Kit, sketch: Option<&model::Sketch>) -> Option<El> {
+pub(super) fn controls(tab: &Tab, kit: &Kit) -> Option<El> {
     let id = tab.id;
     if let Some(pick) = &tab.model_ui.pick {
         let n = if pick.revision == tab.document.revision() {
@@ -44,33 +44,30 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, sketch: Option<&model::Sketch>) -> 
         } else {
             0
         };
-        let replace = pick.replace.is_some();
         return Some(
             col()
                 .gap(4.)
-                .children((tab.camera.pitch.sin().abs() < 0.05).then(|| {
-                    text("Orbit to see the sketch plane")
-                        .font(type_::BODY)
-                        .color(tok::theme(true).text_secondary)
-                }))
+                .children(
+                    (outline(tab, &pick.sketch).is_some_and(|outline| {
+                        crate::preview::plane_is_edge_on(tab, outline.plane.orientation)
+                    }))
+                    .then(|| {
+                        text("Orbit to see the sketch plane")
+                            .font(type_::BODY)
+                            .color(tok::theme(true).text_secondary)
+                    }),
+                )
                 .child(
-                    action(
-                        if replace {
-                            "Apply Face Selection".into()
-                        } else {
-                            format!("Extrude ({n})")
-                        },
-                        Glyph::Extrude,
-                    )
-                    .disabled(n == 0)
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = state.tabs.get_mut(id)
-                            && apply_pick(tab, tx)
-                        {
-                            files::sync_title(state, tx);
-                        }
-                    })
-                    .build(kit, "model-commit-faces"),
+                    action("Apply Face Selection", Glyph::Extrude)
+                        .disabled(n == 0)
+                        .on_press(move |state: &mut State, tx: &mut Tx| {
+                            if let Some(tab) = state.tabs.get_mut(id)
+                                && apply_pick(tab)
+                            {
+                                files::sync_title(state, tx);
+                            }
+                        })
+                        .build(kit, "model-commit-faces"),
                 )
                 .child(
                     action("Deselect All", Glyph::Cancel)
@@ -83,36 +80,7 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, sketch: Option<&model::Sketch>) -> 
                 ),
         );
     }
-    let sketch = sketch?;
-    let name = sketch.item.id.clone();
-    let pick_name = name.clone();
-    Some(
-        col()
-            .gap(4.)
-            .child(
-                action("Draw Line", Glyph::Line)
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = state.tabs.get_mut(id) {
-                            super::placement::start(
-                                tab,
-                                super::placement::Tool::Line(name.clone()),
-                                tx,
-                            );
-                        }
-                    })
-                    .build(kit, "model-sketch-line"),
-            )
-            .child(
-                action("Select Faces", Glyph::Face)
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        if let Some(tab) = state.tabs.get_mut(id) {
-                            begin(tab, &pick_name, None);
-                            tx.focus("preview-surface", false);
-                        }
-                    })
-                    .build(kit, "model-pick-faces"),
-            ),
-    )
+    None
 }
 
 pub(super) fn keyed_edit(
@@ -151,7 +119,7 @@ pub(super) fn keyed_edit(
     }
 }
 
-fn apply_pick(tab: &mut Tab, tx: &mut Tx) -> bool {
+fn apply_pick(tab: &mut Tab) -> bool {
     let Some(pick) = tab.model_ui.pick.take() else {
         return false;
     };
@@ -163,25 +131,21 @@ fn apply_pick(tab: &mut Tab, tx: &mut Tx) -> bool {
             .and_then(|o| o.topology.as_ref())
             .ok_or("Sketch preview is not current")?;
         let boundary = topology.boundary(&pick.chosen)?;
-        if let Some(binding) = pick.replace {
-            let model = model::read(&tab.document.edit.text)?;
-            let Some(model::Geometry::Extrude {
-                face: Some((span, _)),
-                ..
-            }) = model.by_binding(&binding).map(|feature| &feature.geometry)
-            else {
-                return Err("Extrude no longer exists".into());
-            };
-            let text = face::selection_source(&pick.sketch, &boundary);
-            let edit = &mut tab.document.edit;
-            edit.set_selection(span.start, span.end);
-            edit.insert_user(&text);
-            tab.model_ui.inspected_extrude = Some(binding);
-            Ok(true)
-        } else {
-            super::extrude::start(tab, &pick.sketch, Some(boundary), tx)?;
-            Ok(false)
-        }
+        let binding = pick.binding;
+        let model = model::read(&tab.document.edit.text)?;
+        let Some(model::Geometry::Extrude {
+            face: Some((span, _)),
+            ..
+        }) = model.by_binding(&binding).map(|feature| &feature.geometry)
+        else {
+            return Err("Extrude no longer exists".into());
+        };
+        let text = face::selection_source(&pick.sketch, &boundary);
+        let edit = &mut tab.document.edit;
+        edit.set_selection(span.start, span.end);
+        edit.insert_user(&text);
+        tab.model_ui.inspected_extrude = Some(binding);
+        Ok(true)
     })();
     match result {
         Ok(committed) => committed,
@@ -195,9 +159,8 @@ fn apply_pick(tab: &mut Tab, tx: &mut Tx) -> bool {
 fn hit(tab: &Tab, point: [f32; 2], size: [f32; 2]) -> Option<usize> {
     let pick = tab.model_ui.pick.as_ref()?;
     let outline = outline(tab, &pick.sketch)?;
-    let [x, y, z] = outline.origin;
-    let [u, v] = crate::preview::Projection::current(tab, size).on_plane(point, z)?;
-    outline.topology.as_ref()?.face_at([u - x, v - y])
+    let uv = crate::preview::Projection::current(tab, size).on_sketch(point, outline.plane)?;
+    outline.topology.as_ref()?.face_at(uv)
 }
 
 pub fn hover(tab: &mut Tab, point: [f32; 2], size: [f32; 2]) {
@@ -231,24 +194,45 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2]) {
 pub fn is_picking(tab: &Tab) -> bool {
     tab.model_ui.pick.is_some()
 }
-pub(super) fn add_line(tab: &mut Tab, id: &str, from: &str, to: &str) -> bool {
-    let edit = &mut tab.document.edit;
-    let Ok(model) = model::read(&edit.text) else {
-        return false;
-    };
-    let Some(sketch) = model.sketch(id) else {
-        return false;
-    };
-    let key = (1..)
-        .map(|n| format!("line_{n}"))
-        .find(|key| !sketch.keys.contains(key) && !edit.text.contains(&format!("\\\"{key}.")))
-        .unwrap();
-    let line = format!(", {key}: line({{ from: {from}, to: {to} }})");
-    let (range, replacement) =
-        keyed_edit(sketch, &edit.text, Some(&line)).expect("appending a drawing edits source");
-    edit.set_selection(range.start, range.end);
-    edit.insert_user(&replacement);
-    true
+pub(super) fn add_drawing(
+    tab: &mut Tab,
+    id: Option<&str>,
+    orientation: model::WorldPlane,
+    prefix: &str,
+    drawing: &str,
+) -> Option<(String, String)> {
+    let source = &tab.document.edit.text;
+    let model = model::read(source).ok()?;
+    if let Some(sketch) = id.and_then(|id| model.sketch(id)) {
+        let id = sketch.item.id.clone();
+        let key = (1..).map(|n| format!("{prefix}_{n}")).find(|key| {
+            !sketch.keys.contains(key)
+                && !source.contains(&format!("\"{key}."))
+                && !source.contains(&format!("'{key}."))
+        })?;
+        let extra = format!(", {key}: {drawing}");
+        let (range, replacement) = keyed_edit(sketch, source, Some(&extra))?;
+        let edit = &mut tab.document.edit;
+        edit.set_selection(range.start, range.end);
+        edit.insert_user(&replacement);
+        Some((id, key))
+    } else {
+        let [id, _] = model.next_output_bindings(["sketch", "sketch"]);
+        let key = format!("{prefix}_1");
+        let plane = if orientation == model::WorldPlane::Xy {
+            String::new()
+        } else {
+            format!(
+                "plane: plane({{ origin: [0,0,0], directions: {} }}), ",
+                orientation.directions()
+            )
+        };
+        append(
+            tab,
+            &format!("\nconst {id} = sketch({{ {plane}drawings: {{ {key}: {drawing} }} }});\n"),
+        );
+        Some((id, key))
+    }
 }
 
 pub(super) const INK: rune::Color = rune::Color {
@@ -266,7 +250,7 @@ pub(super) const HIGHLIGHT_INK: rune::Color = rune::Color {
 };
 
 pub fn fill_level(tab: &Tab, sketch: &str, face: usize) -> Option<u32> {
-    if tab.model_ui.hidden_sketches.contains(sketch) {
+    if workspace::id(tab) == Some(sketch) || tab.model_ui.hidden_sketches.contains(sketch) {
         return None;
     }
     match tab
@@ -284,6 +268,9 @@ pub fn fill_level(tab: &Tab, sketch: &str, face: usize) -> Option<u32> {
 }
 
 pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [f32; 2]) -> Shape {
+    if workspace::editing(tab) {
+        return shape;
+    }
     if let Some(pick) = &tab.model_ui.pick {
         if pick.revision == tab.document.revision()
             && let Some(outline) = outline(tab, &pick.sketch)
@@ -292,7 +279,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [
         {
             for (i, paths) in topology.faces().into_iter().enumerate() {
                 if pick.chosen.contains(&i) || pick.hover == Some(i) {
-                    shape = stroke_faces(shape, paths, outline.origin, &project, HIGHLIGHT_INK);
+                    shape = stroke_faces(shape, paths, outline.plane, &project, HIGHLIGHT_INK);
                 }
             }
         }
@@ -305,7 +292,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [
         if let Some(topology) = &outline.topology {
             for index in solid_selection::outlined_regions(tab, &outline.id) {
                 if let Some(paths) = topology.face_paths(index) {
-                    shape = stroke_faces(shape, paths, outline.origin, &project, HIGHLIGHT_INK);
+                    shape = stroke_faces(shape, paths, outline.plane, &project, HIGHLIGHT_INK);
                 }
             }
         }
@@ -321,7 +308,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [
         && let Some(topology) = &outline.topology
         && let Ok(paths) = topology.resolve(boundary)
     {
-        shape = stroke_faces(shape, paths, outline.origin, &project, HIGHLIGHT_INK);
+        shape = stroke_faces(shape, paths, outline.plane, &project, HIGHLIGHT_INK);
     }
     shape
 }
@@ -329,7 +316,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, project: impl Fn([f32; 3]) -> [
 fn stroke_faces(
     mut shape: Shape,
     paths: Vec<Vec<face::Point>>,
-    [x, y, z]: [f64; 3],
+    plane: model::SketchPlane,
     project: &impl Fn([f32; 3]) -> [f32; 2],
     ink: rune::Color,
 ) -> Shape {
@@ -337,7 +324,7 @@ fn stroke_faces(
         let points = path
             .iter()
             .chain(path.first())
-            .map(|&[a, b]| project([(x + a) as f32, (y + b) as f32, z as f32]))
+            .map(|&uv| project(plane.world(uv).map(|p| p as f32)))
             .collect::<Vec<_>>();
         shape = shape.stroke(points, 2.5, ink);
     }

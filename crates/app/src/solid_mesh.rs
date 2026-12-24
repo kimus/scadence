@@ -9,6 +9,10 @@ mod cylinders;
 pub type Point = [f64; 3];
 pub type Segment = [[f32; 3]; 2];
 
+fn vertex_key(p: [f32; 3]) -> [u32; 3] {
+    p.map(|v| if v == 0. { 0 } else { v.to_bits() })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceEdge {
     pub segment: Segment,
@@ -20,6 +24,7 @@ pub struct Geometry {
     pub order: Vec<usize>,
     pub edges: Vec<SurfaceEdge>,
     pub feature_edges: Range<u32>,
+    pub seam_ids: Vec<usize>,
     pub patches: Vec<Patch>,
     pub smooth_normals: Option<Vec<[[f32; 3]; 3]>>,
     bounds: Option<Bounds>,
@@ -41,7 +46,7 @@ pub struct Patch {
 pub struct NamedFace {
     pub face: BoxFace,
     pub center: Point,
-    pub corners: [Point; 4],
+    pub thickness: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,6 +400,8 @@ impl Geometry {
             });
         }
         let mut edges = Vec::new();
+        let mut seam_parents = Vec::new();
+        let mut seam_ends = BTreeMap::new();
         let mut boundaries = vec![Vec::<SurfaceEdge>::new(); patches.len()];
         for (edge, faces) in adjacency {
             let boundary = SurfaceEdge {
@@ -419,7 +426,20 @@ impl Geometry {
                     .iter()
                     .any(|&i| rounded_patches[triangle_patch[i].unwrap()]);
             if is_crease || transition {
+                let index = edges.len();
                 edges.push(boundary);
+                seam_parents.push(index);
+                if let &[a, b] = faces.as_slice() {
+                    let mut pair = [triangle_patch[a].unwrap(), triangle_patch[b].unwrap()];
+                    pair.sort_unstable();
+                    for vertex in edge {
+                        if let Some(other) = seam_ends.insert((pair, vertex), index) {
+                            let a = root(&mut seam_parents, index);
+                            let b = root(&mut seam_parents, other);
+                            seam_parents[a] = b;
+                        }
+                    }
+                }
             }
             for i in faces {
                 let patch = triangle_patch[i].unwrap();
@@ -452,6 +472,9 @@ impl Geometry {
             order,
             edges,
             feature_edges,
+            seam_ids: (0..seam_parents.len())
+                .map(|i| root(&mut seam_parents, i))
+                .collect(),
             patches,
             smooth_normals,
             bounds,
@@ -461,6 +484,179 @@ impl Geometry {
             index,
             nodes,
         }
+    }
+
+    pub fn top_rim_from(
+        &self,
+        seams: &std::collections::BTreeSet<usize>,
+    ) -> Option<std::collections::BTreeSet<usize>> {
+        let top = self.bounds?.hi[2];
+        let first = *seams.first()?;
+        let mut incident = BTreeMap::<_, Vec<usize>>::new();
+        let top_points = |i: usize| {
+            let segment = self.edges[i].segment;
+            segment
+                .iter()
+                .all(|p| (f64::from(p[2]) - top).abs() <= self.tolerance)
+                .then(|| segment.map(vertex_key))
+        };
+        let mut start = None;
+        for (i, &seam) in self.seam_ids.iter().enumerate() {
+            if let Some(points) = top_points(i) {
+                for p in points {
+                    incident.entry(p).or_default().push(i);
+                }
+                if seam == first {
+                    start = Some(i);
+                }
+            }
+        }
+        let mut pending = vec![start?];
+        let mut visited = vec![false; self.seam_ids.len()];
+        let mut rim = std::collections::BTreeSet::new();
+        while let Some(i) = pending.pop() {
+            if std::mem::replace(&mut visited[i], true) {
+                continue;
+            }
+            rim.insert(self.seam_ids[i]);
+            for p in top_points(i)? {
+                if incident[&p].len() != 2 {
+                    return None;
+                }
+                pending.extend(&incident[&p]);
+            }
+        }
+        seams.is_subset(&rim).then_some(rim)
+    }
+
+    pub fn matches_straight_seam(
+        &self,
+        id: usize,
+        seam: &scadence_openscad::model::StraightSeam,
+    ) -> bool {
+        let [a, b] = seam.ends;
+        let along = sub(b, a);
+        let span = dot(along, along).sqrt();
+        let direction = along.map(|v| v / span);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (i, _) in self
+            .seam_ids
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| **group == id)
+        {
+            for p in self.edges[i].segment.map(|p| p.map(f64::from)) {
+                let from = sub(p, a);
+                let t = dot(from, direction);
+                if (0..3).any(|axis| (from[axis] - t * direction[axis]).abs() > self.tolerance) {
+                    return false;
+                }
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+        }
+        lo.abs() <= self.tolerance && (hi - span).abs() <= self.tolerance
+    }
+
+    pub fn opening_seams(
+        &self,
+        slot: &scadence_openscad::model::SlotRim,
+    ) -> Option<std::collections::BTreeSet<usize>> {
+        let mut matches = BTreeMap::<usize, bool>::new();
+        for (i, &id) in self.seam_ids.iter().enumerate() {
+            let yes = matches.entry(id).or_insert(true);
+            *yes &= self.edges[i]
+                .segment
+                .iter()
+                .all(|p| slot.on_lip(p.map(f64::from), self.tolerance));
+        }
+        let matches = matches
+            .into_iter()
+            .filter_map(|(id, yes)| yes.then_some(id))
+            .collect();
+        (self.top_rim_from(&matches)? == matches).then_some(matches)
+    }
+
+    pub fn seam_segments(
+        &self,
+        seams: &std::collections::BTreeSet<usize>,
+    ) -> (Vec<[Point; 2]>, f64) {
+        let segments = self
+            .seam_ids
+            .iter()
+            .enumerate()
+            .filter(|(_, seam)| seams.contains(seam))
+            .map(|(i, _)| self.edges[i].segment.map(|p| p.map(f64::from)))
+            .collect();
+        (segments, self.tolerance)
+    }
+
+    pub fn covers_top_outer_rim(&self, seams: &std::collections::BTreeSet<usize>) -> bool {
+        let Some(bounds) = self.bounds else {
+            return false;
+        };
+        let mut neighbors = BTreeMap::<_, Vec<_>>::new();
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for (i, &seam) in self.seam_ids.iter().enumerate() {
+            if !seams.contains(&seam) {
+                continue;
+            }
+            let segment = self.edges[i].segment;
+            for p in segment.map(|p| p.map(f64::from)) {
+                if (p[2] - bounds.hi[2]).abs() > self.tolerance {
+                    return false;
+                }
+                for j in 0..2 {
+                    lo[j] = lo[j].min(p[j]);
+                    hi[j] = hi[j].max(p[j]);
+                }
+            }
+            let [a, b] = segment.map(vertex_key);
+            neighbors.entry(a).or_default().push(b);
+            neighbors.entry(b).or_default().push(a);
+        }
+        let Some((&start, _)) = neighbors.first_key_value() else {
+            return false;
+        };
+        if neighbors.values().any(|adj| adj.len() != 2)
+            || (0..2).any(|i| {
+                (lo[i] - bounds.lo[i]).abs() > self.tolerance
+                    || (hi[i] - bounds.hi[i]).abs() > self.tolerance
+            })
+        {
+            return false;
+        }
+        let (mut prev, mut current) = (start, neighbors[&start][0]);
+        let mut vertices = 1;
+        while current != start && vertices < neighbors.len() {
+            let from = prev;
+            prev = current;
+            let [a, b] = neighbors[&current].as_slice() else {
+                unreachable!()
+            };
+            current = if *a == from { *b } else { *a };
+            vertices += 1;
+        }
+        if current != start || vertices != neighbors.len() {
+            return false;
+        }
+        // A cut that opens onto the outside is not the original rounded perimeter.
+        let points = neighbors
+            .keys()
+            .map(|p| p.map(|b| f64::from(f32::from_bits(b))));
+        let radius = points
+            .clone()
+            .filter(|p| (p[0] - lo[0]).abs() <= self.tolerance)
+            .map(|p| p[1] - lo[1])
+            .fold(f64::INFINITY, f64::min);
+        radius > self.tolerance
+            && radius * 2. < (hi[0] - lo[0]).min(hi[1] - lo[1])
+            && points.into_iter().all(|p| {
+                let a = p[0] - p[0].clamp(lo[0] + radius, hi[0] - radius);
+                let b = p[1] - p[1].clamp(lo[1] + radius, hi[1] - radius);
+                (a.hypot(b) - radius).abs() <= self.tolerance + radius * 0.002
+            })
     }
 
     pub fn box_size(&self) -> Option<Point> {
@@ -485,8 +681,58 @@ impl Geometry {
         })
     }
 
+    pub fn matches_wall(&self, index: usize, wall: &scadence_openscad::model::SketchWall) -> bool {
+        let Some(patch) = self.patches.get(index).filter(|p| p.selectable) else {
+            return false;
+        };
+        let [a, b, _, d] = wall.corners;
+        let u = sub(b, a);
+        let v = sub(d, a);
+        let width = dot(u, u).sqrt();
+        let height = dot(v, v).sqrt();
+        let tolerance = self.tolerance.max(width.max(height) * 1e-6);
+        let triangles =
+            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        let mut area = 0.;
+        for &i in triangles {
+            let tri = &self.triangles[i];
+            if dot(tri.normal, wall.normal) < 1. - 1e-7 {
+                return false;
+            }
+            for p in tri.points {
+                let relative = sub(p, a);
+                let x = dot(relative, u) / width;
+                let y = dot(relative, v) / height;
+                if dot(relative, wall.normal).abs() > tolerance
+                    || !(-tolerance..=width + tolerance).contains(&x)
+                    || !(-tolerance..=height + tolerance).contains(&y)
+                {
+                    return false;
+                }
+            }
+            let [a, b, c] = tri.points;
+            let n = cross(sub(b, a), sub(c, a));
+            area += dot(n, n).sqrt() * 0.5;
+        }
+        (area - width * height).abs() <= width * height * 1e-5
+    }
+
     /// Call only for a body whose source describes an axis-aligned box.
     pub fn named_box_face(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, false)
+    }
+
+    pub fn is_box(&self) -> bool {
+        self.patches.len() == BoxFace::ALL.len()
+            && (0..self.patches.len()).all(|i| self.named_box_face(i).is_some())
+    }
+
+    /// The chosen patch must be the whole cap, not one island of a disconnected extrusion.
+    pub fn named_extrusion_cap(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, true)
+    }
+
+    fn named_face(&self, index: usize, cap: bool) -> Option<NamedFace> {
         let patch = self.patches.get(index).filter(|p| p.selectable)?;
         let triangles =
             &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
@@ -494,6 +740,19 @@ impl Geometry {
         let face = BoxFace::ALL
             .into_iter()
             .find(|f| dot(normal, f.normal().map(f64::from)) > 1. - 1e-8)?;
+        if cap
+            && (!matches!(face, BoxFace::Top | BoxFace::Bottom)
+                || self.patches.iter().enumerate().any(|(i, patch)| {
+                    i != index
+                        && patch.vertices.start < patch.vertices.end
+                        && dot(
+                            normal,
+                            self.triangles[self.order[patch.vertices.start as usize / 3]].normal,
+                        ) > 1. - 1e-8
+                }))
+        {
+            return None;
+        }
         let (axis, sign) = face.orientation();
         let body = self.nodes.first()?.bounds;
         let plane = if sign > 0 {
@@ -532,65 +791,159 @@ impl Geometry {
                 dot(n, n).sqrt() * 0.5
             })
             .sum::<f64>();
-        if area <= 0. || (picked_area - area).abs() > area * 1e-5 {
+        if area <= 0. || (!cap && (picked_area - area).abs() > area * 1e-5) {
             return None;
         }
-        let corners = [[false, false], [true, false], [true, true], [false, true]].map(|[a, b]| {
-            let mut point = body.lo;
-            point[axis] = plane;
-            if a {
-                point[u] = body.hi[u];
+        let mut center = std::array::from_fn(|i| (body.lo[i] + body.hi[i]) * 0.5);
+        center[axis] = plane;
+        if cap {
+            let from = [center[0], center[1], center[2] + f64::from(sign)];
+            let ray = Ray {
+                origin: from,
+                direction: [0., 0., -f64::from(sign)],
+                minimum: 0.,
+            };
+            if !self
+                .hit(ray, f64::INFINITY)
+                .is_some_and(|hit| hit.patch == Some(index))
+            {
+                let [a, b, c] = self.triangles[triangles[0]].points;
+                center = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
             }
-            if b {
-                point[v] = body.hi[v];
-            }
-            point
-        });
-        let center = std::array::from_fn(|i| (corners[0][i] + corners[2][i]) * 0.5);
+        }
         Some(NamedFace {
             face,
             center,
-            corners,
+            thickness: body.hi[axis] - body.lo[axis],
         })
     }
 
     pub fn hit(&self, ray: Ray, nearest: f64) -> Option<Hit> {
-        if self.nodes.is_empty() {
-            return None;
-        }
-        let mut best = nearest;
-        let mut triangle = None;
-        // Balanced median splitting bounds the stack even for dense imported geometry.
-        let mut pending = [0; usize::BITS as usize];
-        let mut count = 1;
-        while count != 0 {
-            count -= 1;
-            let node = &self.nodes[pending[count]];
-            if !node.bounds.hits(ray, best) {
-                continue;
-            }
-            if let Some([a, b]) = node.split {
-                pending[count] = a;
-                pending[count + 1] = b;
-                count += 2;
-                continue;
-            }
-            for &i in &self.index[node.range.clone()] {
-                if let Some(depth) = self.triangles[i].depth(ray)
-                    && depth >= ray.minimum
-                    && depth < best
-                {
-                    best = depth;
-                    triangle = Some(i);
-                }
-            }
-        }
-        let i = triangle?;
+        let (i, depth) = nearest_triangle(&self.triangles, &self.index, &self.nodes, ray, nearest)?;
         Some(Hit {
-            depth: best,
+            depth,
             patch: self.triangle_patch[i].filter(|&p| self.patches[p].selectable),
         })
     }
+
+    pub fn face_created_by(
+        &self,
+        patch: usize,
+        before: &SurfaceProbe,
+        after: &SurfaceProbe,
+    ) -> bool {
+        let Some(patch) = self.patches.get(patch).filter(|p| p.selectable) else {
+            return false;
+        };
+        let triangles =
+            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        !triangles.is_empty()
+            && triangles.len() <= 512
+            && triangles.iter().all(|&i| {
+                let triangle = self.triangles[i];
+                let [a, b, c] = triangle.points;
+                // Require interior witnesses across each triangle, not just one
+                // point where two unrelated coplanar faces might overlap.
+                (0..3).all(|corner| {
+                    let position = std::array::from_fn(|j| {
+                        0.2 * (a[j] + b[j] + c[j]) + 0.4 * triangle.points[corner][j]
+                    });
+                    let tolerance = self.tolerance.max(
+                        4. * f64::from(f32::EPSILON)
+                            * position.into_iter().map(f64::abs).fold(1., f64::max),
+                    );
+                    after.has_surface(position, triangle.normal, tolerance)
+                        && !before.has_surface(position, triangle.normal, tolerance)
+                })
+            })
+    }
+}
+
+pub struct SurfaceProbe {
+    triangles: Vec<Triangle>,
+    index: Vec<usize>,
+    nodes: Vec<Node>,
+}
+
+impl SurfaceProbe {
+    pub fn new(mesh: &Mesh) -> Self {
+        let triangles: Vec<_> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|ids| Triangle::new(ids.map(|i| mesh.positions[i as usize].map(f64::from))))
+            .collect();
+        let mut index: Vec<_> = (0..triangles.len()).collect();
+        let mut nodes = Vec::new();
+        if !index.is_empty() {
+            build_index(&triangles, &mut index, 0, &mut nodes);
+        }
+        Self {
+            triangles,
+            index,
+            nodes,
+        }
+    }
+
+    fn has_surface(&self, p: Point, n: Point, tolerance: f64) -> bool {
+        let offset = 4. * tolerance;
+        let ray = Ray {
+            origin: std::array::from_fn(|i| p[i] + n[i] * offset),
+            direction: n.map(|v| -v),
+            minimum: 0.,
+        };
+        nearest_triangle(
+            &self.triangles,
+            &self.index,
+            &self.nodes,
+            ray,
+            offset + tolerance,
+        )
+        .is_some_and(|(i, depth)| {
+            (offset - depth).abs() <= tolerance && dot(self.triangles[i].normal, n) > 0.9999
+        })
+    }
+}
+
+fn nearest_triangle(
+    triangles: &[Triangle],
+    index: &[usize],
+    nodes: &[Node],
+    ray: Ray,
+    nearest: f64,
+) -> Option<(usize, f64)> {
+    if nodes.is_empty() {
+        return None;
+    }
+    let mut best = nearest;
+    let mut triangle = None;
+    // Balanced median splitting bounds the stack even for dense imported geometry.
+    let mut pending = [0; usize::BITS as usize];
+    let mut count = 1;
+    while count != 0 {
+        count -= 1;
+        let node = &nodes[pending[count]];
+        if !node.bounds.hits(ray, best) {
+            continue;
+        }
+        if let Some([a, b]) = node.split {
+            pending[count] = a;
+            pending[count + 1] = b;
+            count += 2;
+            continue;
+        }
+        for &i in &index[node.range.clone()] {
+            if let Some(depth) = triangles[i].depth(ray)
+                && depth >= ray.minimum
+                && depth < best
+            {
+                best = depth;
+                triangle = Some(i);
+            }
+        }
+    }
+    Some((triangle?, best))
 }
 
 fn build_index(

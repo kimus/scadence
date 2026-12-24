@@ -63,6 +63,471 @@ fn pegboard_widens_and_adds_ten_open_through_slots() {
     }
 }
 
+#[test]
+fn top_rim_treatments_preserve_the_pegboard_openings() {
+    let source = include_str!("../../../../examples/pegboard-ui.scadence");
+    let (geometry, view) = source.split_once("view(").unwrap();
+    for (call, field) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let source = format!(
+            "{geometry}const treated = {call}(result_2, {{ rim: \"top\", {field}: 1 }});\nview({view}"
+        );
+        let output = crate::render_model(&source, None).result.unwrap();
+        assert!(output.step_issues.is_empty() && output.diagnostics.is_empty());
+        let mesh = &output
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "body_1")
+            .unwrap()
+            .1;
+        assert_eq!(face_loops(mesh, 4.), 51);
+        assert_eq!(face_loops(mesh, 0.), 51);
+        for (height, expected) in [(0., -100.), (4., -99.)] {
+            let min = mesh
+                .positions
+                .iter()
+                .filter(|p| p[2] == height)
+                .map(|p| p[0])
+                .reduce(f32::min)
+                .unwrap();
+            assert!((min - expected).abs() < 1e-4, "{call}: {min} at {height}");
+        }
+        assert!(!vertical_ray_hits(mesh, [-90., -90.]));
+    }
+}
+
+#[test]
+fn slot_rim_treatments_follow_one_pattern_instance() {
+    let (geometry, view) = include_str!("../../../../examples/pegboard-ui.scadence")
+        .split_once("view(")
+        .unwrap();
+    let source =
+        format!("{geometry}const outer = chamfer(result_2, {{ rim: \"top\", distance: 1 }});\n");
+    for (call, field) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let edited = format!(
+            "{source}const lip = {call}(outer, {{ rim: {{ cut: result_2, index: [1, 0] }}, {field}: 0.6 }});\nview({view}"
+        );
+        for offset in [0., 2.] {
+            let edited = edited.replace("at: [-90, -90]", &format!("at: [{}, -90]", -90. + offset));
+            let result = crate::render_model(&edited, None).result.unwrap();
+            assert!(result.step_issues.is_empty());
+            let mesh = &result
+                .bodies
+                .iter()
+                .find(|(id, _)| id == "body_1")
+                .unwrap()
+                .1;
+            assert_eq!(face_loops(mesh, 4.), 51);
+            let slot_lip = [-52.8 + offset, -90.];
+            assert!(
+                !cap_hits(mesh, slot_lip, 4.),
+                "{call}: selected opening should widen"
+            );
+            assert!(
+                cap_hits(mesh, slot_lip, 0.),
+                "back opening should stay the same"
+            );
+            assert!(
+                cap_hits(mesh, [-92.8 + offset, -90.], 4.),
+                "neighboring slot should stay the same"
+            );
+        }
+        let missing = edited.replace("index: [1, 0]", "index: [10, 0]");
+        let result = crate::render_model(&missing, None).result.unwrap();
+        assert!(
+            result.step_issues["lip"]
+                .message
+                .contains("no longer matches")
+        );
+    }
+}
+
+#[test]
+fn one_straight_seam_treatments_survive_resize_and_reopen() {
+    check_one_straight_seam("chamfer", "distance");
+    check_one_straight_seam("fillet", "radius");
+}
+
+fn check_one_straight_seam(kind: &str, property: &str) {
+    let (geometry, view) = include_str!("../../../../examples/pegboard-ui.scadence")
+        .split_once("view(")
+        .unwrap();
+    let treatment =
+        format!("const local = {kind}(result_2, {{ seam: [\"top\", \"front\"], {property}: 1 }});");
+    for (front, depth) in [(-100., 200.), (-104., 204.)] {
+        let geometry = geometry.replace(
+            "[-100, -100, 0], size: [200, 200, 4]",
+            &format!("[-100, {front}, 0], size: [220, {depth}, 4]"),
+        );
+        let source = format!("{geometry}{treatment}\nview({view}");
+        let result = crate::render_model(&source, None).result.unwrap();
+        assert!(
+            result.step_issues.is_empty() && result.diagnostics.is_empty(),
+            "{:?}",
+            result.step_issues
+        );
+        let mesh = &result
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "body_1")
+            .unwrap()
+            .1;
+        assert!(!cap_hits(mesh, [0., front + 0.5], 4.));
+        assert!(cap_hits(mesh, [0., front + 1.1], 4.));
+        assert!(cap_hits(mesh, [0., front + 0.5], 0.));
+        assert!(cap_hits(mesh, [0., 99.5], 4.));
+        assert!(
+            cap_hits(mesh, [-95., front + 0.3], 4.),
+            "neighboring rounded corner stays intact"
+        );
+        assert_eq!(face_loops(mesh, 4.), 51);
+        let diagonal = 1. - std::f32::consts::FRAC_1_SQRT_2;
+        let rounded = mesh.positions.iter().any(|p| {
+            (p[1] - (front + diagonal)).abs() < 1e-4 && (p[2] - (4. - diagonal)).abs() < 1e-4
+        });
+        assert_eq!(rounded, kind == "fillet");
+    }
+    for (side, p, untouched) in [
+        ("back", [0., 99.5], [0., -99.5]),
+        ("left", [-99.5, 0.], [99.5, 0.]),
+        ("right", [99.5, 0.], [-99.5, 0.]),
+    ] {
+        let source = format!(
+            "{geometry}{}\nview({view}",
+            treatment.replace("front", side)
+        );
+        let result = crate::render_model(&source, None).result.unwrap();
+        assert!(result.step_issues.is_empty() && result.diagnostics.is_empty());
+        let mesh = &result
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "body_1")
+            .unwrap()
+            .1;
+        assert!(
+            !cap_hits(mesh, p, 4.) && cap_hits(mesh, untouched, 4.),
+            "{side}"
+        );
+    }
+    let interrupted = format!(
+        "{geometry}const notch = box({{ at: [-2,-103,-1], size: [4,8,7] }});\nconst notched = subtract(result_2, notch);\n{}\nview({view}",
+        treatment.replace("(result_2,", "(notched,")
+    );
+    let result = crate::render_model(&interrupted, None).result.unwrap();
+    assert!(
+        result.step_issues["local"]
+            .message
+            .contains("no longer matches")
+    );
+}
+
+#[test]
+fn one_slot_end_follows_pattern_resize_without_treating_the_sides() {
+    let (geometry, view) = include_str!("../../../../examples/pegboard-ui.scadence")
+        .split_once("view(")
+        .unwrap();
+    for (kind, property) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment = format!(
+            "const lip = {kind}(result_2, {{ rim: {{ cut: result_2, index: [1, 0], end: \"end\" }}, {property}: 0.6 }});"
+        );
+        for (spacing, length) in [(40., 15.), (41., 17.)] {
+            let geometry = geometry
+                .replace(
+                    "x: { count: 5, spacing: 40",
+                    &format!("x: {{ count: 5, spacing: {spacing}"),
+                )
+                .replace("length: 15", &format!("length: {length}"));
+            let source = format!("{geometry}{treatment}\nview({view}");
+            let result = crate::render_model(&source, None).result.unwrap();
+            assert!(
+                result.step_issues.is_empty() && result.diagnostics.is_empty(),
+                "{kind}: {:?} {}",
+                result.step_issues,
+                result.diagnostics
+            );
+            let mesh = &result
+                .bodies
+                .iter()
+                .find(|(id, _)| id == "body_1")
+                .unwrap()
+                .1;
+            let x = -90. + spacing;
+            let end = [x, -90. + length * 0.5 + 0.25];
+            assert!(!cap_hits(mesh, end, 4.) && cap_hits(mesh, end, 0.));
+            assert!(cap_hits(mesh, [x, -90. - length * 0.5 - 0.25], 4.));
+            assert!(cap_hits(mesh, [x + 2.8, -90.], 4.));
+            assert!(cap_hits(mesh, [-90., end[1]], 4.));
+            assert_eq!(face_loops(mesh, 4.), 51);
+        }
+        let broken = format!(
+            "{geometry}const notch = box({{ at: [-52,-83,-1], size: [4,3,7] }});\nconst altered = subtract(result_2, notch);\n{}\nview({view}",
+            treatment.replace("(result_2,", "(altered,")
+        );
+        let result = crate::render_model(&broken, None).result.unwrap();
+        assert!(
+            result.step_issues["lip"]
+                .message
+                .contains("complete slot arc")
+        );
+    }
+}
+
+#[test]
+fn chamfer_one_end_of_a_rotated_unpatterned_slot() {
+    let source = r#"// scadence-model:1
+const blank = box({ at: [0,0,0], size: [50,40,6] });
+const panel = fillet(blank, { edges: [blank.edge("front","left"), blank.edge("front","right"), blank.edge("back","left"), blank.edge("back","right")], radius: 4 });
+const outline = sketch({ drawings: [slot({ at: [22,18], width: 6, length: 18, angle: 30 })] });
+const tool = extrude(outline, { distance: 8 });
+const pocket = subtract(panel, tool);
+const lip = chamfer(pocket, { rim: { cut: pocket, index: [0,0], end: "start" }, distance: 1 });
+"#;
+    let result = crate::render_model(source, None).result.unwrap();
+    assert!(result.step_issues.is_empty() && result.diagnostics.is_empty());
+    let mesh = &result
+        .bodies
+        .iter()
+        .find(|(id, _)| id == "blank")
+        .unwrap()
+        .1;
+    let u = [3_f32.sqrt() * 0.5, 0.5];
+    let sample = |d: f32| [22. + d * u[0], 18. + d * u[1]];
+    assert!(!cap_hits(mesh, sample(-9.5), 6.));
+    assert!(cap_hits(mesh, sample(9.5), 6.) && cap_hits(mesh, sample(-9.5), 0.));
+    assert_eq!(face_loops(mesh, 6.), 2);
+}
+
+#[test]
+fn diagonal_cap_wall_seam_survives_subtract_and_follows_sketch_resize() {
+    let drawing = r#"// scadence-model:1
+const length = 24;
+const outline = sketch({ drawings: {
+    base: line({ from: [0,0], to: [length,0] }),
+    diagonal: line({ from: [length,0], to: [0,length] }),
+    side: line({ from: [0,length], to: [0,0] })
+} });
+"#;
+    let sketch = crate::render_model(drawing, None).result.unwrap();
+    let topology = sketch.outline[0].topology.as_ref().unwrap();
+    let region = topology.face_at([4., 4.]).unwrap();
+    let boundary = topology.boundary(&[region].into()).unwrap();
+    let profile = super::face::selection_source("outline", &boundary);
+    let source = format!(
+        "{drawing}const prism = extrude({profile}, {{ distance: 6 }});\nconst hole = box({{ at: [3,3,-1], size: [4,4,8] }});\nconst panel = subtract(prism, hole);\n"
+    );
+    let input = crate::render_model(&source, None).result.unwrap();
+    let seam = input.straight_seams["prism"]
+        .iter()
+        .find(|seam| {
+            matches!(&seam.reference,
+        super::SeamRef::Sketch { cap: super::BoxFace::Top, wall } if wall[0] == "diagonal.line")
+        })
+        .unwrap()
+        .reference
+        .source();
+    for (kind, property) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment =
+            format!("const treated = {kind}(panel, {{ seam: {seam}, {property}: 1 }});\n");
+        for length in [24., 28.] {
+            let code = format!("{source}{treatment}")
+                .replace("length = 24", &format!("length = {length}"));
+            let out = crate::render_model(&code, None).result.unwrap();
+            assert!(
+                out.diagnostics.is_empty() && out.step_issues.is_empty(),
+                "{kind}: {:?}",
+                out.step_issues
+            );
+            let mesh = &out.bodies.iter().find(|(id, _)| id == "prism").unwrap().1;
+            let m = length * 0.5;
+            assert!(!cap_hits(mesh, [m, m - 0.5], 6.) && cap_hits(mesh, [m, m - 0.5], 0.));
+            assert!(cap_hits(mesh, [m, m - 2.], 6.) && cap_hits(mesh, [0.25, m], 6.));
+            assert!(!cap_hits(mesh, [5., 5.], 6.));
+            assert_eq!(face_loops(mesh, 6.), 2);
+        }
+        let interrupted = format!(
+            "{source}const notch = box({{ at: [11,11,-1], size: [4,4,8] }});\nconst notched = subtract(panel, notch);\n{}",
+            treatment.replace("(panel,", "(notched,")
+        );
+        let out = crate::render_model(&interrupted, None).result.unwrap();
+        assert!(
+            out.step_issues["treated"]
+                .message
+                .contains("no longer matches")
+        );
+    }
+}
+
+#[test]
+fn a_rectangular_hole_edge_follows_its_cutter_wall() {
+    let source = r#"// scadence-model:1
+const blank = box({ at: [0,0,0], size: [40,30,6] });
+const cutter = box({ at: [10,8,-1], size: [8,6,8] });
+const drilled = subtract(blank, cutter);
+"#;
+    for (kind, property) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment = format!(
+            "const finished = {kind}(drilled, {{ seam: [\"top\", {{ cut: drilled, face: \"front\" }}], {property}: 1 }});\n"
+        );
+        for (x, y, w, d) in [(10., 8., 8., 6.), (14., 11., 10., 5.)] {
+            let source = format!("{source}{treatment}").replace(
+                "[10,8,-1], size: [8,6,8]",
+                &format!("[{x},{y},-1], size: [{w},{d},8]"),
+            );
+            let output = crate::render_model(&source, None).result.unwrap();
+            assert!(
+                output.diagnostics.is_empty() && output.step_issues.is_empty(),
+                "{:?}",
+                output.step_issues
+            );
+            let mesh = &output
+                .bodies
+                .iter()
+                .find(|(id, _)| id == "blank")
+                .unwrap()
+                .1;
+            assert!(!cap_hits(mesh, [x + w / 2., y - 0.5], 6.));
+            assert!(cap_hits(mesh, [x + w / 2., y - 0.5], 0.));
+            assert!(
+                cap_hits(mesh, [x + w / 2., y + d + 0.5], 6.)
+                    && cap_hits(mesh, [x - 0.5, y + d / 2.], 6.)
+            );
+            assert!(
+                cap_hits(mesh, [x + w + 0.25, y - 0.25], 6.),
+                "treatment stops at the corner"
+            );
+            assert_eq!(face_loops(mesh, 6.), 2);
+        }
+        let interrupted = format!(
+            "{source}const notch = box({{ at: [13,6,-1], size: [2,3,8] }});\nconst altered = subtract(drilled, notch);\n{}",
+            treatment.replace("(drilled,", "(altered,")
+        );
+        let output = crate::render_model(&interrupted, None).result.unwrap();
+        assert!(
+            output.step_issues["finished"]
+                .message
+                .contains("no longer matches")
+        );
+    }
+}
+
+#[test]
+fn circular_hole_treatments_follow_a_cylinder_cutter() {
+    let source = r#"// scadence-model:1
+const blank = box({ at: [0,0,0], size: [40,30,6] });
+const cutter = cylinder({ at: [12,12,-1], radius: 4, height: 8 });
+const drilled = subtract(blank, cutter);
+"#;
+    for (kind, property) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment = format!(
+            "const finished = {kind}(drilled, {{ rim: {{ cut: drilled, index: [0,0] }}, {property}: 1 }});\n"
+        );
+        for (x, r) in [(12., 4.), (19., 5.)] {
+            let code = format!("{source}{treatment}").replace(
+                "[12,12,-1], radius: 4",
+                &format!("[{x},12,-1], radius: {r}"),
+            );
+            let output = crate::render_model(&code, None).result.unwrap();
+            assert!(
+                output.diagnostics.is_empty() && output.step_issues.is_empty(),
+                "{:?}",
+                output.step_issues
+            );
+            let mesh = &output
+                .bodies
+                .iter()
+                .find(|(id, _)| id == "blank")
+                .unwrap()
+                .1;
+            assert!(
+                !cap_hits(mesh, [x + r + 0.5, 12.], 6.) && cap_hits(mesh, [x + r + 0.5, 12.], 0.)
+            );
+            assert_eq!(face_loops(mesh, 6.), 2);
+        }
+        let interrupted = format!(
+            "{source}const notch = box({{ at: [15,11,-1], size: [3,2,8] }});\nconst altered = subtract(drilled, notch);\n{}",
+            treatment.replace("(drilled,", "(altered,")
+        );
+        let output = crate::render_model(&interrupted, None).result.unwrap();
+        assert!(
+            output.step_issues["finished"]
+                .message
+                .contains("no longer matches")
+        );
+    }
+}
+
+#[test]
+fn one_treatment_bevels_all_50_pegboard_openings() {
+    let (source, view) = include_str!("../../../../examples/pegboard-ui.scadence")
+        .split_once("view(")
+        .unwrap();
+    let rims: Vec<_> = ["result_1", "result_2"]
+        .into_iter()
+        .flat_map(|cut| {
+            (0..5).flat_map(move |x| {
+                (0..5).map(move |y| format!("{{ cut: {cut}, index: [{x},{y}] }}"))
+            })
+        })
+        .collect();
+    let code = format!(
+        "{source}const batch = chamfer(result_2, {{ rims: [{}], distance: 0.6 }});\nview({view}",
+        rims.join(",")
+    );
+    let output = crate::render_model(&code, None).result.unwrap();
+    assert!(
+        output.diagnostics.is_empty() && output.step_issues.is_empty(),
+        "{:?}",
+        output.step_issues
+    );
+    let mesh = &output
+        .bodies
+        .iter()
+        .find(|(id, _)| id == "body_1")
+        .unwrap()
+        .1;
+    assert_eq!(face_loops(mesh, 4.), 51);
+    for row in 0..10 {
+        for col in 0..5 {
+            let p = [
+                -90. + 40. * col as f32 + 20. * (row % 2) as f32 + 2.8,
+                -90. + 20. * row as f32,
+            ];
+            assert!(!cap_hits(mesh, p, 4.) && cap_hits(mesh, p, 0.));
+        }
+    }
+}
+
+#[test]
+fn one_step_treats_two_separate_hole_lips() {
+    let source = r#"// scadence-model:1
+const blank = box({ at: [0,0,0], size: [40,30,6] });
+const cutter = box({ at: [10,8,-1], size: [8,6,8] });
+const drilled = subtract(blank, cutter);
+const finished = fillet(drilled, { seams: [["top", { cut: drilled, face: "front" }], ["top", { cut: drilled, face: "back" }]], radius: 1 });
+"#;
+    let out = crate::render_model(source, None).result.unwrap();
+    assert!(out.diagnostics.is_empty() && out.step_issues.is_empty());
+    let mesh = &out.bodies.iter().find(|(id, _)| id == "blank").unwrap().1;
+    for y in [7.5, 14.5] {
+        assert!(!cap_hits(mesh, [14., y], 6.) && cap_hits(mesh, [14., y], 0.));
+    }
+    assert!(cap_hits(mesh, [9.5, 11.], 6.));
+}
+
+fn cap_hits(mesh: &Mesh, [x, y]: [f32; 2], z: f32) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().any(|ids| {
+        let p = ids.map(|i| mesh.positions[i as usize]);
+        if p.iter().any(|q| q[2] != z) {
+            return false;
+        }
+        let signs = [0, 1, 2].map(|i| {
+            let [a, b, _] = p[i];
+            let [c, d, _] = p[(i + 1) % 3];
+            (c - a) * (y - b) - (d - b) * (x - a)
+        });
+        signs.iter().all(|cross| *cross >= 0.) || signs.iter().all(|cross| *cross <= 0.)
+    })
+}
+
 fn face_loops(mesh: &Mesh, z: f32) -> usize {
     let mut edges = BTreeMap::new();
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {

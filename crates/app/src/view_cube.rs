@@ -391,7 +391,7 @@ pub fn widget(camera: &Camera, hovered: Option<Target>) -> El {
         .size(SIZE, SIZE)
         .role("button")
         .label(format!(
-            "View cube: {face_names}. Click a face, edge, or corner to change view."
+            "View cube: {face_names}. Click to change orientation; double-click for the default view."
         ))
         .on_pointer_move_local(|state: &mut State, p, _| {
             state.cube_hover = state
@@ -409,14 +409,12 @@ pub fn widget(camera: &Camera, hovered: Option<Target>) -> El {
                 return;
             };
             let camera = &mut tab.camera;
-            if let Some(point) = tx.press_point() {
-                if let Some(target) = hit(camera, [point.x, point.y]) {
-                    target.snap(camera);
-                }
-            } else {
+            if tx.press_clicks() >= 2 || tx.press_point().is_none() {
                 let default = Camera::default();
                 camera.yaw = default.yaw;
                 camera.pitch = default.pitch;
+            } else if let Some(target) = tx.press_point().and_then(|p| hit(camera, [p.x, p.y])) {
+                target.snap(camera);
             }
             state.cube_hover = None;
         });

@@ -9,20 +9,25 @@ Visual-model tabs SHALL start in Modeling with Sketch and Solids toolbar entries
 - **THEN** the view faces XY, the Sketch toolbar appears, and the source remains unchanged
 
 #### Scenario: Edit an existing offset sketch
-- **WHEN** a user selects an existing offset-XY sketch in Items and opens Sketch
-- **THEN** editing uses that sketch and its stored plane rather than creating a different sketch
+- **WHEN** a user clicks an existing visible sketch in Items, including while editing a different sketch
+- **THEN** editing switches to the clicked sketch and its stored plane without changing source
+
+#### Scenario: Select a region without entering sketch editing
+- **WHEN** a user selects a region while Modeling
+- **THEN** its sketch is highlighted in Items, and the region stays selected for Extrude
 
 ### Requirement: Draw lines and exact centered rectangles
 
-The Sketch toolbar SHALL offer Exit Sketching, Line, and Center Rectangle. L and R SHALL arm their tools while the viewport is focused and SHALL NOT intercept normal text input. The armed button SHALL have a white background and dark icon; Center SHALL be shown below Rectangle. During placement, the viewport SHALL use a white crosshair and a non-blocking top-center hint with the next action. A centered rectangle SHALL be defined by an explicit center and extents; the UI SHALL show live dimensions and allow positive finite width and height to be entered before committing. A committed rectangle or Line SHALL leave the same tool armed for a new independent drawing.
+The Sketch toolbar SHALL offer Exit Sketching, Line, and Center Rectangle. L and R SHALL arm their tools while the viewport is focused and SHALL NOT intercept normal text input. The armed button SHALL have a white background and dark icon; Center SHALL be shown below Rectangle. During placement, the viewport SHALL use a white crosshair and a non-blocking top-center hint with the next action. A centered rectangle SHALL be defined by an explicit center and extents; the UI SHALL show live dimensions and allow positive finite width and height to be entered before committing. A committed rectangle SHALL leave Rectangle armed. A committed Line segment SHALL start the next segment from its linked endpoint without requiring a second pick of that endpoint.
 
 #### Scenario: Commit the first rectangle without opening Code
 - **WHEN** a user presses R, picks a center, enters width and height, and presses Return
 - **THEN** the exact rectangle and its sketch are created in a single undoable source edit
 
-#### Scenario: Add independent segments to a single sketch
-- **WHEN** a user presses L and completes two separate two-point placements
-- **THEN** both lines appear in that sketch as separate drawings, with one undoable edit per segment and no automatic chain
+#### Scenario: Continue or end a Line chain
+- **WHEN** a user presses L, places a first segment, then clicks a third point
+- **THEN** the second segment starts from a reference to the first segment's end, and each segment is separately undoable
+- **AND** pressing Escape ends the chain without deleting its segments or disarming Line
 
 ### Requirement: Change sketch presentation when switching workspaces
 

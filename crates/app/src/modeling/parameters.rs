@@ -127,7 +127,6 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
     let binding = param.binding.clone();
     let submit = binding.clone();
     let blur = binding.clone();
-    let theme = tok::theme(true);
     let mut input = TextInput::new(draft.map_or(&initial, |draft| &draft.text))
         .label(&param.label)
         .on_edit_opt(move |state: &mut State| {
@@ -171,9 +170,21 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
         .build(kit)
         .w_full()
         .key(format!("model-parameter-{}", param.binding));
-    let label = text(&param.label)
+    form_field(kit, &param.label, input, param.description.as_deref()).children(
+        draft.and_then(|draft| draft.error.as_ref()).map(|error| {
+            text(error)
+                .font(type_::LABEL)
+                .color(kit.c.danger.fg)
+                .wrap()
+                .key(format!("model-parameter-error-{}", param.binding))
+        }),
+    )
+}
+
+pub(super) fn form_field(kit: &Kit, label: &str, input: El, help: Option<&str>) -> El {
+    let label = text(label)
         .font(type_::BODY)
-        .color(theme.text)
+        .color(tok::theme(true).text)
         .wrap()
         .w(0.)
         .min_w(0.)
@@ -189,35 +200,37 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
                 .child(label)
                 .child(col().w(0.).min_w(0.).grow(1.).child(input)),
         )
-        .children(
-            param
-                .description
-                .as_deref()
-                .filter(|help| !help.is_empty())
-                .map(|help| {
-                    text(help)
-                        .font(rune::TextStyle::new(11., 400.))
-                        .color(kit.c.text_muted.mix(kit.c.layer_01, 0.12))
-                        .wrap()
-                        .w_full()
-                }),
-        )
-        .children(draft.and_then(|draft| draft.error.as_ref()).map(|error| {
-            text(error)
-                .font(type_::LABEL)
-                .color(kit.c.danger.fg)
+        .children(help.filter(|help| !help.is_empty()).map(|help| {
+            text(help)
+                .font(rune::TextStyle::new(11., 400.))
+                .color(kit.c.text_muted.mix(kit.c.layer_01, 0.12))
                 .wrap()
-                .key(format!("model-parameter-error-{}", param.binding))
+                .w_full()
         }))
 }
 
 fn step_button(id: TabId, param: &model::Parameter, increase: bool, kit: &Kit) -> El {
     let binding = param.binding.clone();
-    let (action, key) = if increase {
-        ("Increase", "up")
-    } else {
-        ("Decrease", "down")
-    };
+    let key = if increase { "up" } else { "down" };
+    step_control(
+        kit,
+        increase,
+        &param.label,
+        format!("model-parameter-{key}-{}", param.binding),
+        param.stepped(increase).is_none(),
+        move |state: &mut State, tx: &mut Tx| step(state, id, &binding, increase, tx),
+    )
+}
+
+pub(super) fn step_control<M>(
+    kit: &Kit,
+    increase: bool,
+    label: &str,
+    key: String,
+    disabled: bool,
+    on_press: impl rune::IntoPressHandler<M>,
+) -> El {
+    let action = if increase { "Increase" } else { "Decrease" };
     let button = IconButton::from_el_with(move |ink| {
         let mut shape = Shape::new().stroke(vec![[3., 7.], [11., 7.]], 1.4, ink);
         if increase {
@@ -225,14 +238,14 @@ fn step_button(id: TabId, param: &model::Parameter, increase: bool, kit: &Kit) -
         }
         canvas(shape).size(14., 14.).inert()
     })
-    .label(format!("{action} {}", param.label))
+    .label(format!("{action} {label}"))
     .variant(rune_kit_core::IconButtonVariant::Ghost)
     .side(22.)
-    .disabled(param.stepped(increase).is_none())
-    .on_press(move |state: &mut State, tx: &mut Tx| step(state, id, &binding, increase, tx))
+    .disabled(disabled)
+    .on_press(on_press)
     .build(kit)
     .radius(0.)
-    .key(format!("model-parameter-{key}-{}", param.binding));
+    .key(key);
     let divider = col()
         .w(1.)
         .h(14.)

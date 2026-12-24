@@ -56,12 +56,13 @@ with tempfile.TemporaryDirectory() as directory:
     probe = run(tmp, "layout", start, 1.15)
     x, y, w, h = key(probe, "preview-surface")["rect"]
     cx, cy = x + w / 2, y + h / 2
-    whole = [tap(.85, "model-pick-faces"), event(1.08, "tap", x=cx, y=cy), tap(1.32, "model-commit-faces"),
-             tap(1.68, "model-apply-extrude")]
-    divider = [tap(2.14, "model-sketch-line"), event(2.37, "tap", x=cx - 42, y=cy - 14),
-               event(2.61, "tap", x=cx + 42, y=cy + 14)]
-    half = [tap(3.16, "model-pick-faces"), event(3.39, "tap", x=cx + 12, y=cy - 12), tap(3.63, "model-commit-faces"),
-            tap(4.03, "model-apply-extrude")]
+    whole = [event(1.08, "tap", x=cx, y=cy), tap(1.32, "model-extrude"),
+             event(1.68, "key", name="Enter")]
+    divider = [tap(1.96, "model-item-sketch"),
+               tap(2.32, "model-sketch-line"), event(2.49, "tap", x=cx - 42, y=cy - 14),
+               event(2.70, "tap", x=cx + 42, y=cy + 14), tap(2.95, "sketch-exit")]
+    half = [tap(3.16, "model-item-eye-body"), event(3.73, "tap", x=cx + 12, y=cy - 12), tap(3.99, "model-extrude"),
+            event(4.36, "key", name="Enter")]
     created = run(tmp, "create", start + whole + divider + half + [menu(4.7, "file-save")], 5.3)
     original = model.read_text()
     assert original.count("extrude(layout.face(") == 2 and "line_1: line(" in original
@@ -115,7 +116,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert key(both, "model-solid-selection")["text"] == "2 sketch regions"
     assert key(both, "model-extrude") and regions.read_text() == regions_source
     run(tmp, "extrude-direct-picks", open_regions + picked + [tap(1.8, "model-extrude"),
-        tap(2.22, "model-apply-extrude"), menu(2.68, "file-save")], 3.2)
+        event(2.22, "key", name="Enter"), menu(2.68, "file-save")], 3.2)
     generated = regions.read_text().split("extrude(layout.face", 1)[1]
     assert '"left.' in generated and '"right.' in generated
 

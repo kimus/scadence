@@ -9,6 +9,7 @@ pub struct Sketch {
     pub drawing_spans: Vec<Range<usize>>,
     pub container: Option<(Range<usize>, bool)>,
     pub origin: Option<[Range<usize>; 3]>,
+    pub orientation: WorldPlane,
 }
 
 #[derive(Debug)]
@@ -42,32 +43,39 @@ pub(super) fn read_sketch(
     declaration: Range<usize>,
     number: usize,
 ) -> Result<Sketch, String> {
-    let (origin, entries, container) = if rhs.word(0) == "sketch" {
+    let (origin, orientation, entries, container) = if rhs.word(0) == "sketch" {
         let opts = options(rhs)?;
         if opts.keys().any(|key| !matches!(*key, "plane" | "drawings")) {
             return Err("Unknown sketch property".into());
         }
-        let origin = if let Some(plane) = opts.get("plane") {
+        let (origin, orientation) = if let Some(plane) = opts.get("plane") {
             if plane.word(0) != "plane" {
-                return Err("Expected plane({ origin, directions: XY_DIRECTIONS })".into());
+                return Err("Expected plane({ origin, directions })".into());
             }
             let plane = options(*plane)?;
             if plane
                 .keys()
                 .any(|key| !matches!(*key, "origin" | "directions"))
-                || !plane
-                    .get("directions")
-                    .is_some_and(|d| d.text() == "XY_DIRECTIONS")
             {
-                return Err("Only XY_DIRECTIONS is supported for sketch planes".into());
+                return Err("Unknown sketch plane property".into());
             }
+            let orientation = WorldPlane::ALL
+                .into_iter()
+                .find(|basis| {
+                    plane
+                        .get("directions")
+                        .is_some_and(|d| d.text() == basis.directions())
+                })
+                .ok_or(
+                    "Sketch directions must be XY_DIRECTIONS, XZ_DIRECTIONS, or YZ_DIRECTIONS",
+                )?;
             let origin = read_vector::<3>(&plane, "origin")?;
             for field in origin {
                 field.validate(variables)?;
             }
-            Some(origin.map(Tokens::span))
+            (Some(origin.map(Tokens::span)), orientation)
         } else {
-            None
+            (None, WorldPlane::Xy)
         };
         let drawings = opts.get("drawings").ok_or("Missing sketch drawings")?;
         let keyed = drawings.word(0) == "{";
@@ -93,9 +101,9 @@ pub(super) fn read_sketch(
         if entries.iter().any(|(key, _)| !is_identifier(key)) {
             return Err("Invalid drawing key".into());
         }
-        (origin, entries, Some((drawings.span(), keyed)))
+        (origin, orientation, entries, Some((drawings.span(), keyed)))
     } else {
-        (None, vec![("drawing_1".into(), rhs)], None)
+        (None, WorldPlane::Xy, vec![("drawing_1".into(), rhs)], None)
     };
     let drawings = entries
         .iter()
@@ -117,6 +125,7 @@ pub(super) fn read_sketch(
         drawing_spans,
         container,
         origin,
+        orientation,
     })
 }
 

@@ -913,6 +913,14 @@ impl Topology {
         Ok(loops)
     }
 
+    pub(crate) fn straight_boundary(&self, spans: &[[String; 3]]) -> bool {
+        spans.iter().all(|[key, _, _]| {
+            self.edges
+                .iter()
+                .any(|edge| edge.key == *key && matches!(edge.curve, Curve::Line(..)))
+        })
+    }
+
     pub fn resolve(&self, boundary: &Boundary) -> Result<Vec<Vec<Point>>, String> {
         let missing = || "Selected face no longer matches — reselect face".to_owned();
         let mut paths = Vec::new();
@@ -984,6 +992,54 @@ pub fn contains(points: &[Point], [x, y]: Point) -> bool {
         .filter(|&(&[a, b], &[c, d])| (b > y) != (d > y) && x < (c - a) * (y - b) / (d - b) + a)
         .count()
         % 2
+        == 1
+}
+
+pub(crate) fn rectangle_bounds(path: &[Point], origin: Point) -> Option<[f64; 4]> {
+    let [min, max] = path.iter().fold(
+        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+        |[lo, hi], point| {
+            [
+                std::array::from_fn(|i| lo[i].min(point[i])),
+                std::array::from_fn(|i| hi[i].max(point[i])),
+            ]
+        },
+    );
+    let [w, h] = sub(max, min);
+    if w <= EPS || h <= EPS {
+        return None;
+    }
+    let mut twice_area = 0.;
+    for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
+        let [dx, dy] = sub(b, a);
+        if dx.abs() > EPS && dy.abs() > EPS {
+            return None;
+        }
+        twice_area += cross(sub(a, min), sub(b, min));
+    }
+    ((twice_area.abs() * 0.5 - w * h).abs() <= w * h * EPS).then_some([
+        origin[0] + min[0],
+        origin[1] + min[1],
+        w,
+        h,
+    ])
+}
+
+pub(crate) fn one_connected_profile(paths: &[Vec<Point>]) -> bool {
+    // At even nesting depth a loop starts a solid island; at odd depth it cuts a hole.
+    paths
+        .iter()
+        .enumerate()
+        .filter(|(index, path)| {
+            paths
+                .iter()
+                .enumerate()
+                .filter(|(other, outer)| index != other && contains(outer, path[0]))
+                .count()
+                .is_multiple_of(2)
+        })
+        .take(2)
+        .count()
         == 1
 }
 
