@@ -23,6 +23,9 @@ pub struct Rendered {
     pub step_issues: BTreeMap<String, StepIssue>,
     pub bodies: Vec<(String, Mesh)>,
     pub overlaps: Vec<Overlap>,
+    pub sketch_walls: BTreeMap<String, Vec<model::SketchWall>>,
+    pub slot_rims: BTreeMap<String, Vec<model::SlotRim>>,
+    pub straight_seams: BTreeMap<String, Vec<model::StraightSeam>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +100,9 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             outline: Vec::new(),
             bodies: Vec::new(),
             overlaps: Vec::new(),
+            sketch_walls: BTreeMap::new(),
+            slot_rims: BTreeMap::new(),
+            straight_seams: BTreeMap::new(),
             step_issues: BTreeMap::new(),
         };
         let parameters = model.parameter_source(source);
@@ -106,6 +112,10 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 sketch_values(&parameters, fields, resolver, directory)
             })?;
             let [x, y, z] = evaluated.origin;
+            let plane = model::SketchPlane {
+                orientation: sketch.orientation,
+                origin: [x, y, z],
+            };
             if let Some((true, path)) = sketch
                 .single_profile()
                 .and_then(|i| evaluated.outlines.get(i))
@@ -115,7 +125,7 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             }
             let mut outline = SketchOutline {
                 id: sketch.item.id.clone(),
-                origin: [x, y, z],
+                plane,
                 contours: vec![],
                 open_lines: vec![],
                 topology: None,
@@ -124,7 +134,7 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             for (closed, path) in evaluated.outlines {
                 let line = path
                     .into_iter()
-                    .map(|[a, b]| [(x + a) as f32, (y + b) as f32, z as f32])
+                    .map(|uv| plane.world(uv).map(|p| p as f32))
                     .collect();
                 if closed {
                     outline.contours.push(line);
@@ -139,6 +149,18 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             solid.outline.push(outline);
         }
         let mut profiles = model::ResolvedProfiles::default();
+        let seam_targets: BTreeSet<_> = model
+            .features
+            .iter()
+            .filter_map(|feature| {
+                if let model::Geometry::SeamTreatment { target, .. } = &feature.geometry {
+                    Some(target.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut seams: BTreeMap<&str, Vec<model::StraightSeam>> = BTreeMap::new();
         let sketch_face_targets: BTreeSet<_> = model
             .features
             .iter()
@@ -153,6 +175,7 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
             .collect();
         let mut disconnected = BTreeSet::new();
         let mut rectangular_bodies = BTreeSet::new();
+        let mut prisms: BTreeMap<&str, model::wall::Prism> = BTreeMap::new();
         for feature in &model.features {
             if model::inputs(feature).any(|binding| solid.step_issues.contains_key(binding)) {
                 solid.step_issues.insert(
@@ -168,7 +191,8 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 target,
                 face,
                 sketch_backed: true,
-                ..
+                mode,
+                distance,
             } = &feature.geometry
             {
                 let rectangular = rectangular_bodies.contains(target.as_str());
@@ -194,10 +218,54 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 if rectangular {
                     rectangular_bodies.insert(feature.binding.as_str());
                 }
+                if let Some(prism) = prisms.get(target.as_str()).cloned()
+                    && let Ok(values) = sketch_values(
+                        &parameters,
+                        &[&source[distance.clone()]],
+                        resolver,
+                        directory,
+                    )
+                    && let Some(prism) = prism.move_cap(*face, values[0], *mode)
+                {
+                    prisms.insert(feature.binding.as_str(), prism);
+                }
             }
-            if let model::Geometry::Extrude { sketch, face, .. } = &feature.geometry {
+            if let model::Geometry::WallMove {
+                target,
+                wall,
+                distance,
+            } = &feature.geometry
+            {
+                let values = sketch_values(
+                    &parameters,
+                    &[&source[distance.clone()]],
+                    resolver,
+                    directory,
+                );
+                if let Some(prism) = prisms.get(target.as_str()).cloned()
+                    && let Ok(values) = values
+                    && let Some(prism) = prism.move_wall(wall, values[0])
+                {
+                    profiles
+                        .wall_moves
+                        .insert(feature.binding.clone(), prism.clone());
+                    prisms.insert(feature.binding.as_str(), prism);
+                } else {
+                    solid.step_issues.insert(feature.binding.clone(), StepIssue {
+                        blocked: false,
+                        message: "Move a straight wall of a convex profile without collapsing or crossing its edges".into(),
+                    });
+                    continue;
+                }
+            }
+            if let model::Geometry::Extrude {
+                sketch,
+                face,
+                distance,
+            } = &feature.geometry
+            {
                 let needed = sketch_face_targets.contains(feature.binding.as_str());
-                let rectangle = if let Some((_, paths)) = face {
+                let rectangle = if let Some((_, boundary)) = face {
                     let outline = solid
                         .outline
                         .iter()
@@ -212,7 +280,7 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                                 .clone()
                                 .unwrap_or_else(|| "No selectable faces".into())
                         })
-                        .and_then(|topology| topology.resolve(paths));
+                        .and_then(|topology| topology.resolve(boundary));
                     let paths = match resolved {
                         Ok(paths) => paths,
                         Err(message) => {
@@ -229,16 +297,57 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                     if needed && !model::face::one_connected_profile(&paths) {
                         disconnected.insert(feature.binding.as_str());
                     }
+                    if let ([spans], [path]) = (boundary.as_slice(), paths.as_slice())
+                        && outline
+                            .topology
+                            .as_ref()
+                            .is_some_and(|t| t.straight_boundary(spans))
+                        && let Ok(values) = sketch_values(
+                            &parameters,
+                            &[&source[distance.clone()]],
+                            resolver,
+                            directory,
+                        )
+                        && let Some(prism) =
+                            model::wall::Prism::new(outline.plane, values[0], path, spans)
+                    {
+                        prisms.insert(feature.binding.as_str(), prism);
+                    }
                     profiles
                         .polygons
                         .insert(feature.binding.clone(), model::face::polygon(&paths));
                     if let [path] = paths.as_slice() {
-                        model::face::rectangle_bounds(path, [outline.origin[0], outline.origin[1]])
+                        model::face::rectangle_bounds(
+                            path,
+                            [outline.plane.origin[0], outline.plane.origin[1]],
+                        )
                     } else {
                         None
                     }
                 } else {
-                    rectangular_sketches.get(sketch.as_str()).copied()
+                    let rectangle = rectangular_sketches.get(sketch.as_str()).copied();
+                    if rectangle.is_some()
+                        && model
+                            .sketch(sketch)
+                            .is_some_and(|profile| profile.drawings.len() == 1)
+                        && let Some(outline) =
+                            solid.outline.iter().find(|outline| &outline.id == sketch)
+                        && let Some(topology) = &outline.topology
+                        && let Ok(paths) = topology.boundary(&[0].into())
+                        && let Ok(points) = topology.resolve(&paths)
+                        && let ([spans], [path]) = (paths.as_slice(), points.as_slice())
+                        && let Ok(values) = sketch_values(
+                            &parameters,
+                            &[&source[distance.clone()]],
+                            resolver,
+                            directory,
+                        )
+                        && let Some(prism) =
+                            model::wall::Prism::new(outline.plane, values[0], path, spans)
+                    {
+                        prisms.insert(feature.binding.as_str(), prism);
+                    }
+                    rectangle
                 };
                 if needed && let Some(bounds) = rectangle {
                     profiles.rectangles.insert(feature.binding.clone(), bounds);
@@ -277,6 +386,144 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                     continue;
                 }
             }
+            if let model::Geometry::RimTreatment {
+                target,
+                amount,
+                kind,
+                openings,
+            } = &feature.geometry
+            {
+                let evaluated =
+                    |fields: &[&str]| sketch_values(&parameters, fields, resolver, directory).ok();
+                let mut issue = None;
+                if openings.is_empty() {
+                    let (_, height, radius) =
+                        model::rim::dimensions(&model, source, target).expect("parsed outer rim");
+                    if !evaluated(&[&source[amount.clone()], &height, &radius])
+                        .is_some_and(|v| v[0].is_finite() && v[0] > 0. && v[0] < v[1].min(v[2]))
+                    {
+                        issue = Some(format!(
+                            "{} must be positive and smaller than the plate thickness and rim radius",
+                            kind.field()
+                        ));
+                    }
+                } else {
+                    let target = model.by_binding(target).expect("parsed rim target");
+                    let candidates =
+                        model::rim::slots::instances(&model, source, target, evaluated);
+                    let amount = evaluated(&[&source[amount.clone()]]).map(|v| v[0]);
+                    let mut resolved = Vec::new();
+                    for reference in openings {
+                        let found = candidates.iter().find(|rib| {
+                            rib.reference.cut == reference.cut
+                                && rib.reference.index == reference.index
+                        });
+                        let Some(mut found) = found.cloned() else {
+                            issue = Some(
+                                "Selected opening rim no longer matches a through cutter".into(),
+                            );
+                            break;
+                        };
+                        if !amount.is_some_and(|d| {
+                            d.is_finite() && d > 0. && d < found.radius.min(found.thickness)
+                        }) {
+                            issue = Some(format!(
+                                "{} must be positive and smaller than the plate thickness and rim radius",
+                                kind.field()
+                            ));
+                            break;
+                        }
+                        found.reference.end = reference.end;
+                        resolved.push(found);
+                    }
+                    if issue.is_none() {
+                        let previous = render(
+                            &model.lower_resolved(source, &target.binding, &profiles),
+                            resolver,
+                            directory,
+                            &[],
+                        )?;
+                        let (edges, tolerance) =
+                            model::rim::slots::cap_segments(&previous.mesh, resolved[0].height);
+                        if let Some(broken) = resolved
+                            .iter()
+                            .find(|rim| !rim.matches_mesh_lip(rim.reference.end, &edges, tolerance))
+                        {
+                            issue = Some(
+                                if broken.reference.end.is_some() {
+                                    "Selected rounded end no longer matches a complete slot arc"
+                                } else {
+                                    "Selected opening rim no longer matches one complete edge loop"
+                                }
+                                .into(),
+                            );
+                        } else {
+                            profiles.slot_rims.insert(feature.binding.clone(), resolved);
+                        }
+                    }
+                }
+                if let Some(message) = issue {
+                    solid.step_issues.insert(
+                        feature.binding.clone(),
+                        StepIssue {
+                            blocked: false,
+                            message,
+                        },
+                    );
+                    continue;
+                }
+            }
+            if let model::Geometry::SeamTreatment {
+                kind,
+                target,
+                references,
+                amount,
+            } = &feature.geometry
+            {
+                let mut selected = Vec::new();
+                for reference in references {
+                    let matched = seams
+                        .get(target.as_str())
+                        .and_then(|items| items.iter().find(|seam| &seam.reference == reference));
+                    if let Some(seam) = matched {
+                        selected.push(seam.clone());
+                    } else {
+                        solid.step_issues.insert(
+                            feature.binding.clone(),
+                            StepIssue {
+                                blocked: false,
+                                message: format!(
+                                    "The {} seam no longer matches one complete straight edge",
+                                    reference.label()
+                                ),
+                            },
+                        );
+                        break;
+                    }
+                }
+                if selected.len() != references.len() {
+                    continue;
+                }
+                let limit = selected
+                    .iter()
+                    .map(|seam| seam.limit)
+                    .fold(f64::INFINITY, f64::min);
+                let distance =
+                    sketch_values(&parameters, &[&source[amount.clone()]], resolver, directory)
+                        .ok()
+                        .map(|v| v[0])
+                        .filter(|d| d.is_finite() && *d > 0. && *d < limit);
+                let Some(distance) = distance else {
+                    solid.step_issues.insert(feature.binding.clone(),StepIssue {
+                        blocked:false,
+                        message:format!("{} must be positive and smaller than the available setback ({limit:.4} mm)",kind.field()),
+                    });
+                    continue;
+                };
+                profiles
+                    .seam_cuts
+                    .insert(feature.binding.clone(), (selected, distance));
+            }
             let split = matches!(feature.geometry, model::Geometry::Split { .. });
             let kept = match feature.geometry {
                 model::Geometry::Boolean {
@@ -284,7 +531,8 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 } => Some(op),
                 _ => None,
             };
-            if !split && kept.is_none() && !model.is_current(feature) {
+            let seam_target = seam_targets.contains(feature.binding.as_str());
+            if !split && kept.is_none() && !model.is_current(feature) && !seam_target {
                 continue;
             }
             let result = render(
@@ -309,6 +557,41 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                     model::SolidOperation::Union => "the union has no material",
                 };
                 return Err(format!("{} [{}]: {reason}.", op.label(), feature.binding));
+            }
+            if model.is_current(feature) || seam_target {
+                let prism = model::straight_seam::sketch_ancestor(&model, feature)
+                    .and_then(|ancestor| prisms.get(ancestor.binding.as_str()));
+                let mut candidates = if let Some(prism) = prism {
+                    prism.seam_candidates().collect()
+                } else if let Some(frame) = model::straight_seam::frame(&model, source, feature)
+                    && let Ok(values) = sketch_values(
+                        &parameters,
+                        &frame.each_ref().map(String::as_str),
+                        resolver,
+                        directory,
+                    )
+                    && let Ok(frame) = values.try_into()
+                {
+                    model::straight_seam::box_candidates(frame)
+                } else {
+                    Vec::new()
+                };
+                candidates.extend(model::straight_seam::rectangular_hole_candidates(
+                    &model,
+                    source,
+                    feature,
+                    prism,
+                    |fields| sketch_values(&parameters, fields, resolver, directory).ok(),
+                ));
+                candidates.retain(|seam| seam.survives(&result.mesh));
+                if model.is_current(feature) && !candidates.is_empty() {
+                    solid
+                        .straight_seams
+                        .insert(feature.body.id.clone(), candidates.clone());
+                }
+                if seam_target {
+                    seams.insert(feature.binding.as_str(), candidates);
+                }
             }
             if !model.is_current(feature) {
                 continue;
@@ -350,6 +633,17 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
                 solid.diagnostics.push_str(&result.diagnostics);
             }
             if !result.mesh.indices.is_empty() {
+                if let Some(prism) = prisms.get(feature.binding.as_str()) {
+                    solid
+                        .sketch_walls
+                        .insert(feature.body.id.clone(), prism.walls().collect());
+                }
+                let slots = model::rim::slots::instances(&model, source, feature, |fields| {
+                    sketch_values(&parameters, fields, resolver, directory).ok()
+                });
+                if !slots.is_empty() {
+                    solid.slot_rims.insert(feature.body.id.clone(), slots);
+                }
                 solid.bodies.push((feature.body.id.clone(), result.mesh));
             }
         }
@@ -431,7 +725,7 @@ fn mesh_volume(mesh: &Mesh) -> f64 {
 #[derive(Debug, PartialEq)]
 pub struct SketchOutline {
     pub id: String,
-    pub origin: [f64; 3],
+    pub plane: model::SketchPlane,
     pub contours: Vec<Vec<[f32; 3]>>,
     pub open_lines: Vec<Vec<[f32; 3]>>,
     pub topology: Option<model::face::Topology>,
@@ -580,6 +874,9 @@ fn render(
         step_issues: BTreeMap::new(),
         bodies: Vec::new(),
         overlaps: Vec::new(),
+        sketch_walls: BTreeMap::new(),
+        slot_rims: BTreeMap::new(),
+        straight_seams: BTreeMap::new(),
     })
 }
 

@@ -14,5 +14,12 @@ The preview should show a rectangular base with two round pegs.
 Open `customizable.scad` and click **Customize** to test a bounded peg count,
 a visibility switch, and a decimal height step. **Reset** restores the defaults.
 
+Open [`pegboard-ui.scadence`](pegboard-ui.scadence) for the 200 × 200 mm
+pegboard from the viewport workflow, with 6 mm fillets on its four vertical
+corner edges and 50 staggered slots. The
+separate [`skadis-pegboard.scadence`](skadis-pegboard.scadence) is the
+parametric, code-first example. [`pegboard-finished.scadence`](pegboard-finished.scadence)
+adds a 1 mm outside bevel and a 0.6 mm bevel on all 50 front slot openings.
+
 For repeatable tests, edit a temporary copy of this folder. Saves made in
 Scadence invalidate affected previews, including nested dependencies.

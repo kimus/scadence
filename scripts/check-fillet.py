@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as directory:
                  + [tap(2.23, "history-body-body_1")] + field(2.55, "history-width", "28")
                  + [dict(t=3.43, menu="file-save")], 3.89)
     assert model.read_text() == saved.replace("radius: 3", "radius: 4").replace("size: [23,", "size: [28,", 1)
-    assert any(e.get("text") == "top · front" for e in edited)
+    assert absent(edited, "history-radius-body_2") and not any(e.get("text") == "top · front" for e in edited)
     assert any((e.get("text") or "").startswith("Rendered ") for e in edited)
 
     example = Path(".data/example/fillet-box.scadence").resolve()
@@ -89,5 +89,17 @@ with tempfile.TemporaryDirectory() as directory:
                       dict(t=1.35, hold="shift"), click(1.46, on_round_box(corner)), dict(t=1.61, hold="")],
                    1.95, "target/fillet-corner-selection.png")
     assert selection(combined) == "2 faces"
+
+    # The tangent seams of the finished band are selectable, but are not new Fillet targets.
+    a = on_round_box((15, 2, 10))
+    b = on_round_box((15, 0, 8))
+    seam_pick = open_round + [click(1.05, a)]
+    seam = run(tmp, "round-box-seam", seam_pick, 1.52, "target/fillet-seam-selection.png")
+    assert selection(seam) == "1 edge" and item(seam, "model-item-block")
+    assert absent(seam, "model-fillet") and absent(seam, "model-chamfer")
+    assert absent(seam, "model-edge-treatment-hint")
+    pair = run(tmp, "round-box-two-seams", seam_pick + [dict(t=1.38, hold="shift"),
+               click(1.52, b), dict(t=1.67, hold="")], 1.98)
+    assert selection(pair) == "2 edges"
 
 print("Fillet: shared edge picking, corner and radius diagnostics, cancel, undo/redo, fixed camera, History, resize and reopen")

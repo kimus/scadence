@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as directory:
     region = run(tmp, "perspective-region", start_sketch + appearance() + [click(2.13, b)], 2.51)
     assert selection(region) == "1 sketch region" and item(region, "model-extrude")
     placed = run(tmp, "line-after-perspective", start_sketch + appearance() + [
-                 tap(2.09, "model-item-sketch"), tap(2.30, "model-sketch"), tap(2.48, "model-sketch-line"),
+                 tap(2.09, "model-item-sketch"), tap(2.48, "model-sketch-line"),
                  click(2.67, a), click(2.90, c), tap(3.20, "sketch-exit"), dict(t=3.42, menu="file-save")], 3.85)
     assert absent(placed, "sketch-tool-hint")
     code = sketch.read_text()

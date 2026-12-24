@@ -913,6 +913,14 @@ impl Topology {
         Ok(loops)
     }
 
+    pub(crate) fn straight_boundary(&self, spans: &[[String; 3]]) -> bool {
+        spans.iter().all(|[key, _, _]| {
+            self.edges
+                .iter()
+                .any(|edge| edge.key == *key && matches!(edge.curve, Curve::Line(..)))
+        })
+    }
+
     pub fn resolve(&self, boundary: &Boundary) -> Result<Vec<Vec<Point>>, String> {
         let missing = || "Selected face no longer matches — reselect face".to_owned();
         let mut paths = Vec::new();

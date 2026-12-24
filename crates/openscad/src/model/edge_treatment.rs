@@ -129,19 +129,111 @@ pub(super) fn read(
     let target = target.text();
     let feature = model
         .by_binding(target)
-        .filter(|f| model.is_current(f) && f.has_box_faces())
-        .ok_or_else(|| format!("{label} requires a current box-shaped body"))?;
+        .filter(|f| model.is_current(f))
+        .ok_or_else(|| format!("{label} requires a current body"))?;
     let options = options.options()?;
-    if options
-        .keys()
-        .any(|option| *option != "edges" && *option != key)
-    {
+    if options.keys().any(|option| {
+        !matches!(*option, "edges" | "rim" | "rims" | "seam" | "seams") && *option != key
+    }) {
         return Err(format!("Unknown {label} property"));
     }
     let amount = *options
         .get(key)
         .ok_or_else(|| format!("Missing {label} {key}"))?;
     amount.validate(variables)?;
+    if options.contains_key("seam") || options.contains_key("seams") {
+        if options.len() != 2 {
+            return Err("Choose only one type of edge reference".into());
+        }
+        let refs = if let Some(seam) = options.get("seam") {
+            vec![*seam]
+        } else {
+            options["seams"].list("[", "]")?
+        };
+        if !(1..=64).contains(&refs.len()) {
+            return Err("Select 1–64 straight seams".into());
+        }
+        let mut references = Vec::new();
+        for seam in refs {
+            let reference = read_seam(model, feature, seam)?;
+            if references.contains(&reference) {
+                return Err("Duplicate seam reference".into());
+            }
+            references.push(reference);
+        }
+        let body = feature.body.clone();
+        model.consumed.insert(target.into());
+        model.features.push(Feature {
+            body,
+            binding: binding.into(),
+            declaration,
+            geometry: Geometry::SeamTreatment {
+                kind,
+                target: target.into(),
+                references,
+                amount: amount.span(),
+            },
+        });
+        return Ok(());
+    }
+    if options.contains_key("rim") || options.contains_key("rims") {
+        if options.len() != 2 {
+            return Err("Choose either edges, rim, or rims".into());
+        }
+        let openings = if let Some(rim) = options.get("rim") {
+            if rim.text() == "\"top\"" {
+                if top_rim_blank(model, feature).is_none() {
+                    return Err(format!(
+                        "{label} needs the complete top outer rim of a rounded box or its Subtract result"
+                    ));
+                }
+                Vec::new()
+            } else {
+                vec![rim::slots::read_slot(*rim)?]
+            }
+        } else {
+            let entries = options["rims"].list("[", "]")?;
+            if !(1..=256).contains(&entries.len()) {
+                return Err("Select 1–256 opening rims".into());
+            }
+            entries
+                .into_iter()
+                .map(rim::slots::read_slot)
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let cuts = rim::slots::available_cuts(model, feature);
+        for (i, opening) in openings.iter().enumerate() {
+            if !cuts.iter().any(|(cut, _)| cut.binding == opening.cut) {
+                return Err("Each opening rim must reference a Subtract step on this body".into());
+            }
+            if openings[..i].iter().any(|other| {
+                other.cut == opening.cut
+                    && other.index == opening.index
+                    && (other.end == opening.end || other.end.is_none() || opening.end.is_none())
+            }) {
+                return Err("Two selections reference the same opening edge".into());
+            }
+        }
+        let body = feature.body.clone();
+        model.consumed.insert(target.into());
+        model.features.push(Feature {
+            body,
+            binding: binding.into(),
+            declaration,
+            geometry: Geometry::RimTreatment {
+                kind,
+                target: target.into(),
+                amount: amount.span(),
+                openings,
+            },
+        });
+        return Ok(());
+    }
+    if !feature.has_box_faces() {
+        return Err(format!(
+            "{label} requires a current box-shaped body or a supported rim"
+        ));
+    }
     let refs = options
         .get("edges")
         .ok_or_else(|| format!("Missing {label} edges"))?
@@ -191,6 +283,61 @@ pub(super) fn read(
         },
     });
     Ok(())
+}
+
+fn read_seam(model: &Model, feature: &Feature, seam: Tokens<'_>) -> Result<SeamRef, String> {
+    let form = "A seam needs two supported face references";
+    let sides = seam.list("[", "]")?;
+    let [cap, wall] = sides.as_slice() else {
+        return Err(form.into());
+    };
+    let named = |token: &Tokens<'_>| {
+        serde_json::from_str::<String>(token.text())
+            .ok()
+            .and_then(|name| BoxFace::from_name(&name))
+    };
+    let cap = named(cap)
+        .filter(|face| face.orientation().0 == 2)
+        .ok_or(form)?;
+    Ok(if let Some(side) = named(wall) {
+        if cap != BoxFace::Top
+            || side.orientation().0 == 2
+            || top_rim_blank(model, feature).is_none()
+        {
+            return Err(form.into());
+        }
+        SeamRef::BoxSide(side)
+    } else if wall.word(0) == "{" {
+        let opts = wall.options()?;
+        if opts.len() != 2 {
+            return Err(form.into());
+        }
+        let cut = opts
+            .get("cut")
+            .filter(|arg| arg.len() == 1)
+            .and_then(|arg| arg.ident(0))
+            .ok_or(form)?;
+        let face = opts.get("face").and_then(named).ok_or(form)?;
+        if !rim::slots::available_cuts(model, feature)
+            .iter()
+            .any(|(step, cutter)| {
+                step.binding == cut && model.by_binding(cutter).is_some_and(Feature::has_box_faces)
+            })
+        {
+            return Err("The seam must reference a named wall of a box cutter in this body's Subtract history".into());
+        }
+        SeamRef::BooleanWall {
+            cap,
+            cut: cut.into(),
+            face,
+        }
+    } else {
+        if straight_seam::sketch_ancestor(model, feature).is_none() {
+            return Err(form.into());
+        }
+        let wall = serde_json::from_str::<WallRef>(wall.text()).map_err(|_| form)?;
+        SeamRef::Sketch { cap, wall }
+    })
 }
 
 pub(crate) fn size(model: &Model, source: &str, target: &str) -> [String; 3] {

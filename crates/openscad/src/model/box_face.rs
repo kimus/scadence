@@ -98,7 +98,7 @@ pub(super) fn read_extrude(
         .by_binding(target)
         .filter(|feature| model.is_current(feature))
         .ok_or_else(|| format!("Extrude face target {target} must be a current body"))?;
-    let sketch_backed = input.has_extrusion_caps();
+    let sketch_backed = input.has_extrusion_caps(model);
     if !input.has_box_faces() && !sketch_backed {
         return Err(
             "Extrude supports full box faces and top or bottom caps of sketch extrusions".into(),
@@ -452,7 +452,7 @@ view({{ items: {{ plate: {{ name: "Plate", visible: false }} }} }});
         assert_body(&rendered, "separate", ([2., -3., -3.], [26., 9., 0.]));
         let model = read(&code).unwrap();
         let plate = model.feature("plate").unwrap();
-        assert!(plate.has_extrusion_caps() && !plate.has_box_faces() && plate.body.hidden);
+        assert!(plate.has_extrusion_caps(&model) && !plate.has_box_faces() && plate.body.hidden);
         assert_eq!(plate.body.name, "Plate");
         for (id, mesh) in &rendered.bodies {
             let volume = mesh

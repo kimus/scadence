@@ -7,6 +7,10 @@ use openrscad_syntax::lexer::{SpannedToken, Token, lex};
 mod boolean;
 mod box_face;
 pub use box_face::{BoxFace, SolidExtrudeMode};
+mod plane;
+pub use plane::{SketchPlane, WorldPlane};
+pub(crate) mod wall;
+pub use wall::{SketchWall, WallRef};
 pub(super) mod edge_treatment;
 pub use edge_treatment::{BoxEdge, EdgeTreatment, fillet_corners};
 #[cfg(test)]
@@ -18,6 +22,10 @@ mod fillet_tests;
 mod parameter;
 pub use parameter::Parameter;
 mod pattern;
+pub(crate) mod rim;
+pub use rim::{SlotEnd, SlotRim, SlotRimRef, top_rim_blank};
+pub(crate) mod straight_seam;
+pub use straight_seam::{SeamRef, StraightSeam};
 #[cfg(test)]
 mod pegboard_test;
 mod sketch;
@@ -72,11 +80,33 @@ pub enum Geometry {
         distance: Range<usize>,
         mode: SolidExtrudeMode,
     },
+    WallMove {
+        target: String,
+        wall: WallRef,
+        distance: Range<usize>,
+    },
+    SeamTreatment {
+        kind: EdgeTreatment,
+        target: String,
+        references: Vec<SeamRef>,
+        amount: Range<usize>,
+    },
+    RimTreatment {
+        kind: EdgeTreatment,
+        target: String,
+        amount: Range<usize>,
+        openings: Vec<SlotRimRef>,
+    },
     EdgeTreatment {
         kind: EdgeTreatment,
         target: String,
         edges: Vec<BoxEdge>,
         amount: Range<usize>,
+    },
+    Cylinder {
+        at: [Range<usize>; 3],
+        radius: Range<usize>,
+        height: Range<usize>,
     },
     Box {
         at: Option<[Range<usize>; 3]>,
@@ -111,22 +141,27 @@ impl Feature {
         )
     }
 
-    pub fn has_extrusion_caps(&self) -> bool {
-        matches!(
-            self.geometry,
-            Geometry::Extrude { .. }
-                | Geometry::SolidExtrude {
-                    sketch_backed: true,
-                    ..
-                }
-        )
+    pub fn has_extrusion_caps(&self, model: &Model) -> bool {
+        match &self.geometry {
+            Geometry::Extrude { sketch, .. } => model
+                .sketch(sketch)
+                .is_some_and(|s| s.orientation == WorldPlane::Xy),
+            Geometry::SolidExtrude { sketch_backed, .. } => *sketch_backed,
+            _ => false,
+        }
     }
 
     pub fn operation(&self) -> &'static str {
         match self.geometry {
-            Geometry::Extrude { .. } | Geometry::SolidExtrude { .. } => "Extrude",
+            Geometry::Extrude { .. }
+            | Geometry::SolidExtrude { .. }
+            | Geometry::WallMove { .. } => "Extrude",
             Geometry::Box { .. } => "Box",
-            Geometry::EdgeTreatment { kind, .. } => kind.label(),
+            Geometry::Cylinder { .. } => "Cylinder",
+            Geometry::SeamTreatment { kind, .. } => kind.label(),
+            Geometry::EdgeTreatment { kind, .. } | Geometry::RimTreatment { kind, .. } => {
+                kind.label()
+            }
             Geometry::Split { .. } => "Split",
             Geometry::Pattern { .. } => "Linear Pattern",
             Geometry::Boolean { op, .. } => op.label(),
@@ -261,7 +296,19 @@ pub fn read(source: &str) -> Result<Model, String> {
                 .get("distance")
                 .ok_or_else(|| error("Missing extrusion distance"))?;
             distance.validate(&variables).map_err(error)?;
-            if model.sketch(input).is_none() && selection.word(2) == "face" {
+            if model.sketch(input).is_none() && selection.word(2) == "wall" {
+                if opts.contains_key("result") {
+                    return Err(error("A wall movement resizes its body in place"));
+                }
+                wall::read(
+                    &mut model,
+                    name,
+                    selection,
+                    distance.span(),
+                    declaration.clone(),
+                )
+                .map_err(|message| at(source, declaration.start, message))?;
+            } else if model.sketch(input).is_none() && selection.word(2) == "face" {
                 box_face::read_extrude(
                     &mut model,
                     name,
@@ -297,6 +344,39 @@ pub fn read(source: &str) -> Result<Model, String> {
                     },
                 });
             }
+        } else if rhs.word(0) == "cylinder" && rhs.word(1) == "(" {
+            let args = rhs.slice(1..rhs.len()).list("(", ")").map_err(error)?;
+            let [properties] = args.as_slice() else {
+                return Err(error("Expected cylinder({ at, radius, height })"));
+            };
+            let opts = properties.options().map_err(error)?;
+            if opts
+                .keys()
+                .any(|key| !matches!(*key, "at" | "radius" | "height" | "result"))
+            {
+                return Err(error("Unknown cylinder property"));
+            }
+            let at = read_vector::<3>(&opts, "at").map_err(error)?;
+            let radius = opts
+                .get("radius")
+                .ok_or_else(|| error("Missing cylinder radius"))?;
+            let height = opts
+                .get("height")
+                .ok_or_else(|| error("Missing cylinder height"))?;
+            for field in at.into_iter().chain([*radius, *height]) {
+                field.validate(&variables).map_err(error)?;
+            }
+            let body = read_result(name, &opts, model.features.len() + 1).map_err(error)?;
+            model.features.push(Feature {
+                body,
+                binding: name.into(),
+                declaration,
+                geometry: Geometry::Cylinder {
+                    at: at.map(Tokens::span),
+                    radius: radius.span(),
+                    height: height.span(),
+                },
+            });
         } else if rhs.word(0) == "box" && rhs.word(1) == "(" {
             let args = rhs.slice(1..rhs.len()).list("(", ")").map_err(error)?;
             let [options] = args.as_slice() else {
@@ -367,7 +447,10 @@ pub fn read(source: &str) -> Result<Model, String> {
     for feature in &mut model.features {
         if let Geometry::Split { target, .. }
         | Geometry::Boolean { target, .. }
+        | Geometry::SeamTreatment { target, .. }
+        | Geometry::RimTreatment { target, .. }
         | Geometry::EdgeTreatment { target, .. }
+        | Geometry::WallMove { target, .. }
         | Geometry::SolidExtrude {
             target,
             mode: SolidExtrudeMode::Add,
@@ -394,9 +477,11 @@ pub(super) fn inputs(feature: &Feature) -> impl Iterator<Item = &str> {
         ],
         Geometry::Boolean { target, cutter, .. } => [Some(target.as_str()), Some(cutter.as_str())],
         Geometry::Pattern { seed, .. } => [Some(seed.as_str()), None],
-        Geometry::SolidExtrude { target, .. } | Geometry::EdgeTreatment { target, .. } => {
-            [Some(target.as_str()), None]
-        }
+        Geometry::SolidExtrude { target, .. }
+        | Geometry::SeamTreatment { target, .. }
+        | Geometry::RimTreatment { target, .. }
+        | Geometry::EdgeTreatment { target, .. }
+        | Geometry::WallMove { target, .. } => [Some(target.as_str()), None],
         _ => [None, None],
     };
     [a, b].into_iter().flatten()
@@ -452,8 +537,11 @@ fn is_identifier(s: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct ResolvedProfiles {
+    pub slot_rims: BTreeMap<String, Vec<SlotRim>>,
+    pub seam_cuts: BTreeMap<String, (Vec<StraightSeam>, f64)>,
     pub polygons: BTreeMap<String, String>,
     pub rectangles: BTreeMap<String, [f64; 4]>,
+    pub wall_moves: BTreeMap<String, wall::Prism>,
 }
 
 impl Model {
@@ -563,11 +651,13 @@ impl Model {
                     distance,
                     face,
                 } => {
-                    let [x, y, z] = self.sketch(sketch).unwrap().translation(source);
+                    let plane = self.sketch(sketch).unwrap();
+                    let [x, y, z] = plane.translation(source);
+                    let transform = plane.orientation.scad_transform();
                     let profile =
                         self.profile_scad(sketch, &feature.binding, face.is_some(), profiles);
                     format!(
-                        "translate([{x},{y},{z}]) linear_extrude(height = {}) {{ {profile} }} ",
+                        "translate([{x},{y},{z}]) {transform}linear_extrude(height = {}) {{ {profile} }} ",
                         source[distance.clone()].trim()
                     )
                 }
@@ -590,6 +680,14 @@ impl Model {
                 } => box_face::extents(self, source, &feature.binding)
                     .expect("validated box face")
                     .emit(),
+                Geometry::Cylinder { at, radius, height } => {
+                    let [x, y, z] = at.each_ref().map(|r| &source[r.clone()]);
+                    let r = &source[radius.clone()];
+                    let h = &source[height.clone()];
+                    format!(
+                        "assert(({r})>0 && ({h})>0,\"Cylinder radius and height must be positive\") translate([{x},{y},{z}]) cylinder(h={h},r={r},$fn=32);"
+                    )
+                }
                 Geometry::Box { at, size } => {
                     let [x, y, z] = at
                         .clone()
@@ -597,11 +695,15 @@ impl Model {
                     let [w, d, h] = size.clone().map(|span| source[span].trim());
                     format!("translate([{x}, {y}, {z}]) cube([{w}, {d}, {h}]); ")
                 }
+                Geometry::WallMove { .. } => profiles
+                    .wall_moves
+                    .get(&feature.binding)
+                    .map_or_else(String::new, wall::Prism::emit),
                 Geometry::Split {
                     target,
                     plane,
                     positive,
-                } => split::emit_split(self, source, target, plane, *positive),
+                } => split::emit_split(self, source, target, plane, *positive, profiles),
                 Geometry::Pattern { seed, axes } => pattern::emit_pattern(source, seed, axes),
                 Geometry::EdgeTreatment {
                     kind,
@@ -609,6 +711,34 @@ impl Model {
                     edges,
                     amount,
                 } => edge_treatment::emit(self, source, target, edges, amount, *kind),
+                Geometry::SeamTreatment { kind, target, .. } => {
+                    profiles.seam_cuts.get(&feature.binding).map_or_else(
+                        || format!("scadence_body_{target}();"),
+                        |(seam, distance)| straight_seam::emit(target, seam, *distance, *kind),
+                    )
+                }
+                Geometry::RimTreatment {
+                    kind,
+                    target,
+                    amount,
+                    openings,
+                } => {
+                    if !openings.is_empty() {
+                        profiles.slot_rims.get(&feature.binding).map_or_else(
+                            || format!("scadence_body_{target}();"),
+                            |slots| {
+                                rim::slots::emit_openings(
+                                    target,
+                                    &source[amount.clone()],
+                                    *kind,
+                                    slots,
+                                )
+                            },
+                        )
+                    } else {
+                        rim::emit(self, source, target, amount, *kind)
+                    }
+                }
                 Geometry::Boolean {
                     op,
                     target,

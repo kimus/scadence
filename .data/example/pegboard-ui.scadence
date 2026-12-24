@@ -1,0 +1,23 @@
+// scadence-model:1
+
+const body_1 = box({ at: [-100, -100, 0], size: [200, 200, 4] });
+
+const roundedPlate = fillet(body_1, { edges: [body_1.edge("front", "left"), body_1.edge("front", "right"), body_1.edge("back", "left"), body_1.edge("back", "right")], radius: 6 });
+
+const sketch_2 = sketch({ drawings: { slot_1: slot({ at: [-90, -90], width: 5, length: 15, angle: 90 }) } });
+
+const body_2 = extrude(sketch_2.face({ paths: [[["slot_1.end","slot_1.end@0","slot_1.end@1"],["slot_1.upper","slot_1.end@1","slot_1.start@0"],["slot_1.start","slot_1.start@0","slot_1.lower@0"],["slot_1.lower","slot_1.lower@0","slot_1.end@0"]]] }), { distance: 10 });
+
+const pattern_3 = pattern(body_2, { type: "linear", x: { count: 5, spacing: 40 }, y: { count: 5, spacing: 40 } });
+
+const sketch_3 = sketch({ drawings: { slot_1: slot({ at: [-70, -70], width: 5, length: 15, angle: 90 }) } });
+
+const body_3 = extrude(sketch_3.face({ paths: [[["slot_1.end","slot_1.end@0","slot_1.end@1"],["slot_1.upper","slot_1.end@1","slot_1.start@0"],["slot_1.start","slot_1.start@0","slot_1.lower@0"],["slot_1.lower","slot_1.lower@0","slot_1.end@0"]]] }), { distance: 10 });
+
+const pattern_4 = pattern(body_3, { type: "linear", x: { count: 5, spacing: 40 }, y: { count: 5, spacing: 40 } });
+
+const result_1 = subtract(roundedPlate, pattern_4);
+
+const result_2 = subtract(result_1, pattern_3);
+
+view({ items: { pattern_3: { visible: false }, pattern_4: { visible: false }, sketch_2: { visible: false }, sketch_3: { visible: false } } });

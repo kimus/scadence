@@ -13,7 +13,7 @@ impl Constraint {
             return Self::Free;
         };
         match tool {
-            Tool::Line => Self::Axis {
+            Tool::Line | Tool::Slot => Self::Axis {
                 anchor,
                 moving: usize::from((raw[1] - anchor[1]).abs() > (raw[0] - anchor[0]).abs()),
             },
@@ -64,14 +64,19 @@ pub(super) fn point(
 ) -> Option<Point> {
     let tool = sketch.tool?;
     let projection = Projection::current(tab, size);
-    let world_origin @ [u, v, z] = origin(tab);
-    let [x, y] = projection.on_plane(screen, z)?;
-    let raw = [x - u, y - v];
+    let plane = plane(tab);
+    let world_origin = plane.origin;
+    let raw = projection.on_sketch(screen, plane)?;
     let anchor = sketch.start.as_ref().map(|p| p.local);
-    let constraint = Constraint::new(tool, anchor, raw, sketch.shift);
+    let constraint = Constraint::new(
+        tool,
+        anchor,
+        raw,
+        sketch.shift && sketch.slot_axis.is_none(),
+    );
     let fixed = |local @ [a, b]: [f64; 2]| Point {
         local,
-        world: [u + a, v + b, z],
+        world: plane.world(local),
         source: format!("[{a},{b}]"),
         kind: None,
     };
@@ -104,9 +109,12 @@ pub(super) fn point(
         if origin_distance <= 7. {
             return Some(fixed([0.; 2]));
         }
-        if let Some((edge, t, xy)) = outline
-            .and_then(|o| o.topology.as_ref())
-            .and_then(|topology| topology.snap(raw, 7. * projection.world_per_pixel([x, y, z])))
+        if let Some((edge, t, xy)) =
+            outline
+                .and_then(|o| o.topology.as_ref())
+                .and_then(|topology| {
+                    topology.snap(raw, 7. * projection.world_per_pixel(plane.world(raw)))
+                })
             && constraint.accepts(xy)
         {
             let mut p = fixed(xy);

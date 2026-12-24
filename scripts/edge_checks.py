@@ -52,7 +52,7 @@ def run(tmp, name, steps, seconds, snap=None, size=None, orthographic=True):
         command += ["--snap", snap]
     if size:
         command += ["--size", f"{size[0]}x{size[1]}"]
-    result = subprocess.run(command, capture_output=True, timeout=24)
+    result = subprocess.run(command, capture_output=True, timeout=max(24, seconds + 10))
     stderr = result.stderr.decode()
     assert result.returncode == 0, stderr
     warnings = [line for line in stderr.splitlines() if

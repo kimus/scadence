@@ -11,7 +11,7 @@ use scadence_openscad::{
 use scadence_viewport::Mesh;
 
 use crate::{
-    modeling::extrude,
+    modeling::{edge_treatment, extrude},
     tabs::{RenderRevision, Tab, Tabs},
 };
 
@@ -23,12 +23,32 @@ pub struct Render {
     observed: Option<RenderRevision>,
     due: Option<f64>,
     running: Option<Job>,
-    seen_draft: Option<(RenderRevision, u64)>,
+    seen_draft: Option<(RenderRevision, DraftJob)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftJob {
+    Extrude(u64),
+    Edge(u64),
+}
+
+impl DraftJob {
+    fn token(tab: &Tab) -> Option<Self> {
+        extrude::preview_token(tab)
+            .map(Self::Extrude)
+            .or_else(|| edge_treatment::preview_token(tab).map(Self::Edge))
+    }
+    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>) {
+        match self {
+            Self::Extrude(version) => extrude::publish(tab, version, result),
+            Self::Edge(version) => edge_treatment::publish(tab, version, result),
+        }
+    }
 }
 
 struct Job {
     revision: RenderRevision,
-    draft: Option<u64>,
+    draft: Option<DraftJob>,
     receiver: Receiver<(TrackedRender, SolidTopology)>,
     saved_paths: BTreeSet<PathBuf>,
 }
@@ -46,6 +66,9 @@ pub struct PreviewResult {
     pub sketch_revision: Option<RenderRevision>,
     pub bodies: Vec<(String, Arc<Mesh>)>,
     pub solids: SolidTopology,
+    pub sketch_walls: BTreeMap<String, Vec<scadence_openscad::model::SketchWall>>,
+    pub slot_rims: BTreeMap<String, Vec<scadence_openscad::model::SlotRim>>,
+    pub straight_seams: BTreeMap<String, Vec<scadence_openscad::model::StraightSeam>>,
 }
 
 impl Render {
@@ -72,6 +95,7 @@ impl Render {
     pub fn poll(&mut self, tabs: &mut Tabs, now: f64, tx: &mut Tx) -> bool {
         if let Some(tab) = tabs.active_mut() {
             extrude::refresh(tab);
+            edge_treatment::refresh(tab);
         }
         let revision = tabs.revision();
         let changed = self.observed != revision;
@@ -112,7 +136,7 @@ impl Render {
                 } else if let Some(tab) = tabs.active_mut()
                     && tab.render_revision() == requested
                 {
-                    extrude::publish(tab, version, output.result);
+                    version.publish(tab, output.result);
                 }
             } else if let Some(tab) = tabs.get_mut(requested.0)
                 && tab.render_revision() == requested
@@ -158,7 +182,7 @@ impl Render {
         if self.running.is_none()
             && self.due.is_none()
             && let Some(tab) = tabs.active_mut()
-            && let Some(version) = extrude::preview_token(tab)
+            && let Some(version) = DraftJob::token(tab)
             && self.seen_draft != Some((tab.render_revision(), version))
         {
             let revision = tab.render_revision();
@@ -169,21 +193,31 @@ impl Render {
         redraw
     }
 
-    fn start(&mut self, tab: &mut Tab, revision: RenderRevision, draft: Option<u64>, tx: &mut Tx) {
+    fn start(
+        &mut self,
+        tab: &mut Tab,
+        revision: RenderRevision,
+        draft: Option<DraftJob>,
+        tx: &mut Tx,
+    ) {
         let model = tab.document.is_model();
         if !model && !tab.document.is_scad() {
             tab.preview = PreviewResult::default();
             return;
         }
-        let source = if draft.is_some() {
-            let Some(source) = extrude::candidate(tab) else {
-                return;
-            };
-            source
-        } else {
-            tab.document.edit.text.clone()
+        let source = match draft {
+            Some(DraftJob::Extrude(_)) => extrude::candidate(tab),
+            Some(DraftJob::Edge(_)) => edge_treatment::candidate(tab),
+            None => Some(tab.document.edit.text.clone()),
         };
-        let probe = draft.and_then(|_| extrude::overlap_probe(tab));
+        let Some(source) = source else {
+            return;
+        };
+        let probe = if matches!(draft, Some(DraftJob::Extrude(_))) {
+            extrude::overlap_probe(tab)
+        } else {
+            None
+        };
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
         let filleted_bodies = tab.model_ui.filleted_bodies.clone();
@@ -231,7 +265,7 @@ impl Render {
             }
             Err(error) => {
                 if let Some(version) = draft {
-                    extrude::publish(tab, version, Err(error.to_string()));
+                    version.publish(tab, Err(error.to_string()));
                 } else {
                     tab.preview.finish(revision, Err(error.to_string()));
                 }
@@ -250,9 +284,15 @@ impl PreviewResult {
                 outline,
                 bodies,
                 step_issues,
+                sketch_walls,
+                slot_rims,
+                straight_seams,
                 ..
             }) => {
                 self.outline = outline;
+                self.sketch_walls = sketch_walls;
+                self.slot_rims = slot_rims;
+                self.straight_seams = straight_seams;
                 self.sketch_revision = Some(revision);
                 self.step_issues = step_issues;
                 self.bodies = bodies

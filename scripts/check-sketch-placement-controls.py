@@ -80,7 +80,7 @@ const profile = sketch({ plane: plane({ origin: [9, 7, 3], directions: XY_DIRECT
 '''
     fixture.write_text(original)
     open_offset = [dict(t=.15, menu="file-open"), event(.35, "file-dialog", path=str(fixture)),
-                   tap(.74, "model-item-sketch"), tap(.98, "model-sketch")]
+                   tap(.74, "model-item-sketch")]
     grid_image = Path("target/sketch-placement-grid.png")
     offset = run(tmp, "offset", open_offset, 1.40, str(grid_image))
     offset_rect = item(offset, "preview-surface")["rect"]

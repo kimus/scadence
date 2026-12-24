@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as directory:
     chooser = run(tmp, "choose", start, 1.0)
     tile = item(chooser, "sketch-plane-xy")["rect"]
     assert item(chooser, "app-title")["text"] == "Scadence — Untitled.scadence"
-    outside = run(tmp, "outside-plane", start + [click(.98, (tile[0] + 3, tile[1] + 3))], 1.34)
+    outside = run(tmp, "outside-plane", start + [click(.98, (tile[0] + 3, tile[1] + tile[3] - 3))], 1.34)
     assert absent(outside, "sketch-active-plane")
     rotated = run(tmp, "orbit-plane", start + [event(.98, "drag", x=960, y=575, dx=30, dy=20, dur=.22)], 1.5)
     assert item(rotated, "sketch-plane-xy")["rect"] != tile
@@ -75,7 +75,7 @@ const profile = sketch({ plane: plane({ origin: [14, 8, 7], directions: XY_DIREC
   drawings: [rectangle({ at: [3, 5], size: [15, 20] })] });
 ''')
     reopened = [dict(t=.15, menu="file-open"), event(.35, "file-dialog", path=str(offset)),
-                tap(.85, "model-item-sketch"), tap(1.14, "model-sketch"), key(1.42, "l")]
+                tap(.85, "model-item-sketch"), key(1.42, "l")]
     editing = run(tmp, "offset", reopened, 1.75)
     assert item(editing, "sketch-active-plane")["text"].endswith(" · XY")
     assert absent(editing, "sketch-plane-xy")
@@ -87,5 +87,13 @@ const profile = sketch({ plane: plane({ origin: [14, 8, 7], directions: XY_DIREC
         dict(t=2.38, menu="file-save")], 2.85)
     code = offset.read_text()
     assert code.count(" = sketch(") == 1 and "from: [0,0], to: [12,0]" in code, code
+
+    offset.write_text(code + """
+const vertical = sketch({ plane: plane({ origin: [0,0,0], directions: XZ_DIRECTIONS }),
+  drawings: [rectangle({ at: [-4,-4], size: [8,8] })] });
+""")
+    switched = run(tmp, "switch-sketch", reopened + [tap(1.63, "model-item-vertical")], 2.0)
+    assert item(switched, "sketch-active-plane")["text"].endswith(" · XZ")
+    assert item(switched, "sketch-exit")
 
 print("Sketch workspace: XY choice, exact centered rectangle, origin snap, Undo, Extrude, connected Line chains, Escape, offset edit")

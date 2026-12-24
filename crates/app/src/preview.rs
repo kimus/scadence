@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, Frame};
 use rune_gpu::{self as gpu, util::DeviceExt};
+use scadence_openscad::model::{SketchPlane, WorldPlane};
 use scadence_viewport::Mesh;
 
 use crate::State;
@@ -53,21 +54,47 @@ impl Default for Camera {
     }
 }
 
-pub fn faces_xy(tab: &crate::tabs::Tab) -> bool {
-    (tab.camera.pitch.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-5
+pub fn facing_plane(tab: &crate::tabs::Tab) -> Option<WorldPlane> {
+    let forward = view_direction(&tab.camera);
+    WorldPlane::ALL.into_iter().find(|plane| {
+        let normal = plane.axes()[2];
+        forward
+            .into_iter()
+            .zip(normal)
+            .all(|(component, axis)| axis != 0. || component.abs() < 1e-5)
+    })
 }
 
-pub fn face_xy(tab: &mut crate::tabs::Tab, existing: bool, origin: [f64; 3]) {
-    let aligned = faces_xy(tab);
+fn view_direction(camera: &Camera) -> [f32; 3] {
+    let (sy, cy) = camera.yaw.sin_cos();
+    let (sp, cp) = camera.pitch.sin_cos();
+    [sy * cp, cy * cp, sp]
+}
+
+pub fn plane_is_edge_on(tab: &crate::tabs::Tab, plane: WorldPlane) -> bool {
+    view_direction(&tab.camera)
+        .into_iter()
+        .zip(plane.axes()[2])
+        .map(|(a, b)| f64::from(a) * b)
+        .sum::<f64>()
+        .abs()
+        < 0.05
+}
+
+pub fn face_plane(tab: &mut crate::tabs::Tab, existing: bool, plane: SketchPlane) {
+    let aligned = facing_plane(tab) == Some(plane.orientation);
     let camera = &mut tab.camera;
     if !aligned {
-        camera.yaw = 0.;
-        camera.pitch = -std::f32::consts::FRAC_PI_2;
+        [camera.yaw, camera.pitch] = match plane.orientation {
+            WorldPlane::Xy => [0., -std::f32::consts::FRAC_PI_2],
+            WorldPlane::Xz => [0., 0.],
+            WorldPlane::Yz => [-std::f32::consts::FRAC_PI_2, 0.],
+        };
     }
     camera.appearance_open = false;
     let frame = camera.framing.get_or_insert(Framing::SKETCH);
     if !existing {
-        frame.center = origin;
+        frame.center = plane.origin;
         camera.pan = [0.; 3];
     }
 }
@@ -184,19 +211,33 @@ impl Projection {
     }
 
     pub fn on_plane(self, point: [f32; 2], z: f64) -> Option<[f64; 2]> {
-        let ray = self.ray(point);
-        let t = self.plane_depth(ray, z)?;
-        Some([
-            ray.origin[0] + t * ray.direction[0],
-            ray.origin[1] + t * ray.direction[1],
-        ])
+        self.on_sketch(
+            point,
+            SketchPlane {
+                origin: [0., 0., z],
+                ..Default::default()
+            },
+        )
     }
 
-    pub fn plane_depth(self, ray: crate::solid_mesh::Ray, z: f64) -> Option<f64> {
-        if ray.direction[2].abs() < 0.05 {
+    pub fn on_sketch(self, point: [f32; 2], plane: SketchPlane) -> Option<[f64; 2]> {
+        let ray = self.ray(point);
+        let t = Self::sketch_depth(ray, plane)?;
+        Some(plane.local(std::array::from_fn(|i| {
+            ray.origin[i] + t * ray.direction[i]
+        })))
+    }
+
+    pub fn sketch_depth(ray: crate::solid_mesh::Ray, plane: SketchPlane) -> Option<f64> {
+        let n = plane.normal();
+        let denominator: f64 = (0..3).map(|i| n[i] * ray.direction[i]).sum();
+        if denominator.abs() < 0.05 {
             return None;
         }
-        let t = (z - ray.origin[2]) / ray.direction[2];
+        let numerator: f64 = (0..3)
+            .map(|i| n[i] * (plane.origin[i] - ray.origin[i]))
+            .sum();
+        let t = numerator / denominator;
         (t >= ray.minimum).then_some(t)
     }
 
@@ -393,6 +434,7 @@ impl Compositor<State> for Preview {
             .chain(
                 crate::modeling::extrude::mesh(tab)
                     .into_iter()
+                    .chain(crate::modeling::edge_treatment::mesh(tab))
                     .map(|mesh| (None, mesh)),
             );
         let mut count = 0;
@@ -404,6 +446,7 @@ impl Compositor<State> for Preview {
             let visible = body.is_none_or(|id| {
                 !tab.model_ui.hidden_bodies.contains(id)
                     && !crate::modeling::extrude::replaces_body(tab, id)
+                    && !crate::modeling::edge_treatment::replaces_body(tab, id)
             });
             // Draft geometry and ordinary SCAD preview keep their accent; modeling bodies use selection.
             let accented = body.is_none_or(|id| tab.model_ui.is_selected(id));
@@ -435,11 +478,11 @@ impl Compositor<State> for Preview {
                 if selection::has_edge_accent(tab, id)
                     && let Some(surface) = surface
                 {
-                    uploaded
-                        .accented_edges
-                        .extend(surface.box_edges().filter_map(|(edge, index, _)| {
+                    uploaded.accented_edges.extend(
+                        selection::edge_segments(tab, id, surface).filter_map(|(edge, index)| {
                             selection::edge_accent(tab, id, edge).then_some(index)
-                        }));
+                        }),
+                    );
                 }
             }
             count += 1;
@@ -482,11 +525,14 @@ impl Compositor<State> for Preview {
         let [x, y, z] = origin;
         let pan = pan.map(|offset| (offset / radius) as f32);
         let step = minor_grid_step(radius, zoom) / radius;
-        let grid_offset = if crate::modeling::workspace::editing(tab) {
-            crate::modeling::workspace::origin(tab).map(|p| (p / radius) as f32)
-        } else {
-            [0.; 3]
-        };
+        let grid = crate::modeling::workspace::grid_plane(tab);
+        let grid_offset = grid.origin.map(|p| (p / radius) as f32);
+        let [u, v, n] = grid.orientation.axes().map(|axis| axis.map(|n| n as f32));
+        let grid_local = [u, v, n].map(|axis| {
+            (0..3)
+                .map(|i| axis[i] * (origin[i] + grid_offset[i] - pan[i]))
+                .sum()
+        });
         let axis_length = (3.4 / zoom).max(4.0);
         let perspective = perspective_strength(projection_angle(tab), zoom);
         frame.prepare_ui();
@@ -510,11 +556,7 @@ impl Compositor<State> for Preview {
                     (step * 5.) as f32,
                     axis_length,
                 )
-                .min(depth_scale(
-                    std::array::from_fn(|i| origin[i] + grid_offset[i] - pan[i]),
-                    (step * 5.) as f32,
-                    axis_length,
-                )),
+                .min(depth_scale(grid_local, (step * 5.) as f32, axis_length)),
                 pan[0],
                 pan[1],
                 pan[2],
@@ -522,6 +564,14 @@ impl Compositor<State> for Preview {
                 grid_offset[0],
                 grid_offset[1],
                 grid_offset[2],
+                0.,
+                u[0],
+                u[1],
+                u[2],
+                0.,
+                v[0],
+                v[1],
+                v[2],
                 0.,
             ]),
         );
@@ -837,9 +887,7 @@ fn upload_sketches(
                 let start = vertices.len() as u32;
                 vertices.extend(triangles.iter().flat_map(|&(indices, _)| {
                     indices.map(|i| {
-                        let [x, y] = points[i].map(f64::from);
-                        let [a, b, z] = outline.origin;
-                        let point = [a + x, b + y, z];
+                        let point = outline.plane.world(points[i].map(f64::from));
                         std::array::from_fn(|j| {
                             ((point[j] - framing.center[j]) / framing.radius) as f32
                         })
@@ -974,7 +1022,7 @@ impl Scene {
     fn new(device: &gpu::Device, size: [u32; 2]) -> Self {
         let camera = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("SCAD preview camera"),
-            size: 80,
+            size: 112,
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as directory:
     path = run(tmp, "unfilled-open-path", start + [click(.92, point((30,-8), editing=False))], 1.32)
     assert absent(path, "model-solid-selection")
 
-    enter = [tap(.62, "model-item-sketch"), tap(.76, "model-sketch")]
+    enter = [tap(.62, "model-item-sketch")]
     drawing = start + enter + [tap(.94, "model-sketch-line")]
     for kind, at in [("Endpoint", (22,-3)), ("Midpoint", (22,6)), ("Center", (-9,0)),
                      ("Intersection", (-4,9))]:

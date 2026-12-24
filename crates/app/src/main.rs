@@ -462,6 +462,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                     .then(|| modeling::left_overlay(tab, kit, size[0])),
             )
             .children(modeling::extrude::overlay(tab, kit, size))
+            .children(modeling::edge_treatment::overlay(tab, size))
             .children(modeling::snapping::overlay(tab, kit, size))
             .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))

@@ -15,12 +15,11 @@ pub(super) fn quantize(value: f64, step: f64) -> f64 {
 }
 
 fn sites(outline: &SketchOutline) -> impl Iterator<Item = (&SnapSite, [f64; 3])> {
-    let [x, y, z] = outline.origin;
     outline
         .topology
         .iter()
         .flat_map(|topology| topology.snap_sites())
-        .map(move |site| (site, [x + site.point[0], y + site.point[1], z]))
+        .map(move |site| (site, outline.plane.world(site.point)))
 }
 
 pub(super) fn pick(
@@ -84,7 +83,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         return None;
     }
     let hover = workspace::snap_hover(tab);
-    let origin = workspace::origin(tab);
+    let origin = workspace::grid_plane(tab).origin;
     let outline = workspace::id(tab).and_then(|id| sketch_faces::outline(tab, id));
     let projection = Projection::current(tab, size);
     let mut shape = Shape::new();
@@ -98,7 +97,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         );
     }
     for (site, world) in outline.into_iter().flat_map(sites) {
-        if (world[0] - origin[0]).hypot(world[1] - origin[1]) < 1e-8
+        if site.point[0].hypot(site.point[1]) < 1e-8
             || projection.segment([world; 2]).is_none()
             || hover.is_some_and(|(point, _)| point == world)
         {

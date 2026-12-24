@@ -56,13 +56,13 @@ with tempfile.TemporaryDirectory() as directory:
     probe = run(tmp, "layout", start, 1.15)
     x, y, w, h = key(probe, "preview-surface")["rect"]
     cx, cy = x + w / 2, y + h / 2
-    whole = [tap(.85, "model-pick-faces"), event(1.08, "tap", x=cx, y=cy), tap(1.32, "model-commit-faces"),
+    whole = [event(1.08, "tap", x=cx, y=cy), tap(1.32, "model-extrude"),
              event(1.68, "key", name="Enter")]
-    divider = [tap(1.96, "model-item-sketch"), tap(2.14, "model-sketch"),
+    divider = [tap(1.96, "model-item-sketch"),
                tap(2.32, "model-sketch-line"), event(2.49, "tap", x=cx - 42, y=cy - 14),
                event(2.70, "tap", x=cx + 42, y=cy + 14), tap(2.95, "sketch-exit")]
-    half = [tap(3.16, "model-pick-faces"), event(3.39, "tap", x=cx + 12, y=cy - 12), tap(3.63, "model-commit-faces"),
-            event(4.03, "key", name="Enter")]
+    half = [tap(3.16, "model-item-eye-body"), event(3.73, "tap", x=cx + 12, y=cy - 12), tap(3.99, "model-extrude"),
+            event(4.36, "key", name="Enter")]
     created = run(tmp, "create", start + whole + divider + half + [menu(4.7, "file-save")], 5.3)
     original = model.read_text()
     assert original.count("extrude(layout.face(") == 2 and "line_1: line(" in original

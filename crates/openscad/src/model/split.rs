@@ -121,6 +121,7 @@ pub(super) fn emit_split(
     target: &str,
     plane: &SplitPlane,
     positive: bool,
+    profiles: &ResolvedProfiles,
 ) -> String {
     let (p, n) = match plane {
         SplitPlane::World { point, normal } => (vector(source, point), vector(source, normal)),
@@ -134,7 +135,7 @@ pub(super) fn emit_split(
             )
         }
     };
-    let bound = bounds_expression(model, source, target);
+    let bound = bounds_expression(model, source, target, profiles);
     let op = if positive {
         "intersection"
     } else {
@@ -151,7 +152,12 @@ fn vector(source: &str, ranges: &[Range<usize>; 3]) -> String {
     format!("[{x}, {y}, {z}]")
 }
 
-fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) -> String {
+fn bounds_expression<'a>(
+    model: &'a Model,
+    source: &str,
+    mut target: &'a str,
+    profiles: &ResolvedProfiles,
+) -> String {
     let mut reach = Vec::new();
     let ranges: Vec<_> = loop {
         match &model
@@ -160,6 +166,15 @@ fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) ->
             .geometry
         {
             Geometry::Box { at, size } => break at.iter().flatten().chain(size).collect(),
+            Geometry::WallMove {
+                target: earlier, ..
+            } => {
+                if let Some(prism) = profiles.wall_moves.get(target) {
+                    reach.push(prism.reach().to_string());
+                    break Vec::new();
+                }
+                target = earlier;
+            }
             Geometry::SolidExtrude {
                 sketch_backed: true,
                 target: earlier,
@@ -193,6 +208,9 @@ fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) ->
                     .chain([distance])
                     .collect();
             }
+            Geometry::Cylinder { at, radius, height } => {
+                break at.iter().chain([radius, height]).collect();
+            }
             Geometry::Pattern { seed, axes } => {
                 reach.extend(axes.iter().flatten().map(|axis| axis.reach(source)));
                 target = seed;
@@ -201,6 +219,12 @@ fn bounds_expression<'a>(model: &'a Model, source: &str, mut target: &'a str) ->
                 target: earlier, ..
             }
             | Geometry::Boolean {
+                target: earlier, ..
+            }
+            | Geometry::SeamTreatment {
+                target: earlier, ..
+            }
+            | Geometry::RimTreatment {
                 target: earlier, ..
             }
             | Geometry::EdgeTreatment {

@@ -17,10 +17,12 @@ enum Input {
     Sketch {
         id: String,
         boundary: Option<Boundary>,
+        normal: [f64; 3],
     },
     Solid {
         id: String,
-        face: crate::solid_mesh::NamedFace,
+        normal: [f64; 3],
+        thickness: Option<f64>,
         edges: Vec<crate::solid_mesh::Segment>,
         result_binding: String,
     },
@@ -121,11 +123,11 @@ impl Draft {
             Input::Sketch { .. } => input_distance(&self.field)
                 .filter(|d| *d > 0.)
                 .ok_or("Enter a positive distance"),
-            Input::Solid { face, .. } => {
+            Input::Solid { thickness, .. } => {
                 let distance = input_distance(&self.field)
                     .filter(|d| *d != 0.)
                     .ok_or("Enter a nonzero distance")?;
-                if distance <= -face.thickness {
+                if thickness.is_some_and(|depth| distance <= -depth) {
                     return Err("Push must leave some thickness");
                 }
                 Ok(distance)
@@ -135,8 +137,7 @@ impl Draft {
 
     fn normal(&self) -> [f64; 3] {
         match self.input {
-            Input::Sketch { .. } => [0., 0., 1.],
-            Input::Solid { face, .. } => face.face.normal().map(f64::from),
+            Input::Sketch { normal, .. } | Input::Solid { normal, .. } => normal,
         }
     }
 }
@@ -158,9 +159,13 @@ pub(super) fn start(
             .as_ref()
             .ok_or("No selectable faces")?
             .resolve(paths)?;
-        let [x, y, z] = outline.origin;
-        center(loops.into_iter().flatten().map(|[a, b]| [x + a, y + b, z]))
-            .ok_or("Select a sketch face first")?
+        center(
+            loops
+                .into_iter()
+                .flatten()
+                .map(|uv| outline.plane.world(uv)),
+        )
+        .ok_or("Select a sketch face first")?
     } else {
         if profile.single_profile().is_none() {
             return Err("Select a sketch face first".into());
@@ -197,6 +202,7 @@ pub(super) fn start(
         Input::Sketch {
             id: sketch.into(),
             boundary,
+            normal: outline.plane.normal(),
         },
         anchor,
         site,
@@ -208,18 +214,19 @@ pub(super) fn start(
 pub(super) fn start_solid(tab: &mut Tab, tx: &mut Tx) -> Result<(), String> {
     let source = &tab.document.edit.text;
     let model = model::read(source)?;
-    let (target, face, edges) = super::solid_selection::extrudable_solid_face(tab, &model)
-        .ok_or("This face can’t be extruded. Select a full face of a rectangular solid or a sketch extrusion’s top or bottom cap.")?;
-    let selection = format!("{}.face({:?})", target.binding, face.face.name());
+    let (target, face) = super::solid_selection::extrudable_solid_face(tab, &model)
+        .ok_or("This face can’t be extruded. Try a full box face, a supported cap, or a straight wall of a convex sketch extrusion.")?;
+    let selection = format!("{}.{}", target.binding, face.reference);
     let [binding, result_binding] = model.next_output_bindings(["body", "overlap"]);
     let site = model.declaration_site(source);
     let input = Input::Solid {
         id: target.body.id.clone(),
-        face,
-        edges,
+        normal: face.normal,
+        thickness: face.thickness,
+        edges: face.edges,
         result_binding,
     };
-    start_draft(tab, binding, selection, input, face.center, site, tx);
+    start_draft(tab, binding, selection, input, face.anchor, site, tx);
     Ok(())
 }
 
@@ -441,7 +448,6 @@ pub fn commit(tab: &mut Tab) -> bool {
     edit.insert_user(&text);
     tab.model_ui.history = true;
     let binding = draft.preview_binding().to_owned();
-    tab.model_ui.open_features.insert(binding.clone());
     tab.model_ui.inspected_extrude = Some(binding);
     true
 }
@@ -465,7 +471,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
         a: 1.,
     };
     let (sketch, boundary) = match &draft.input {
-        Input::Sketch { id, boundary } => (id, boundary),
+        Input::Sketch { id, boundary, .. } => (id, boundary),
         Input::Solid { edges, .. } => {
             for edge in edges {
                 shape = shape.stroke(
@@ -485,12 +491,11 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
         if let Some(topology) = &outline.topology
             && let Ok(paths) = topology.resolve(boundary)
         {
-            let [x, y, z] = outline.origin;
             for path in paths {
                 shape = shape.stroke(
                     path.iter()
                         .chain(path.first())
-                        .map(|&[a, b]| projection.screen([x + a, y + b, z]))
+                        .map(|&uv| projection.screen(outline.plane.world(uv)))
                         .collect::<Vec<_>>(),
                     2.3,
                     ink,
@@ -774,24 +779,6 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         .radius(6.)
         .fill(kit.c.layer_01)
         .hit()
-        .on_any_press(move |_: &mut State, button, p, tx| {
-            if button != rune::PointerButton::Primary
-                || ((0. ..=p.w).contains(&p.x) && (0. ..=p.h).contains(&p.y))
-            {
-                return;
-            }
-            tx.elements_at(p.window_x, p.window_y, move |s: &mut State, stack, tx| {
-                let on_arrow = stack.iter().any(|picked| {
-                    picked
-                        .path()
-                        .split('/')
-                        .any(|key| key == "model-extrude-arrow")
-                });
-                if !on_arrow {
-                    confirm(s, id, tx);
-                }
-            });
-        })
         .pin(
             Some(panel_x),
             Some(
@@ -857,11 +844,8 @@ mod tests {
             binding: "resized".into(),
             input: Input::Solid {
                 id: "plate".into(),
-                face: crate::solid_mesh::NamedFace {
-                    face: model::BoxFace::Right,
-                    center: [10., 5., 5.],
-                    thickness: 10.,
-                },
+                normal: [1., 0., 0.],
+                thickness: Some(10.),
                 edges: vec![],
                 result_binding: "combined".into(),
             },

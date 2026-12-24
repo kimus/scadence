@@ -76,8 +76,8 @@ with tempfile.TemporaryDirectory() as directory:
               event(1.37, "key", name="Tab"), event(1.47, "paste", text="30"),
               event(1.58, "key", name="Enter"), tap(1.83, "sketch-exit"),
               tap(2.08, "model-extrude"), event(2.48, "key", name="Enter")]
-    create += property_edit(2.95, "history-distance", "20 / 2") + [tap(3.43, "history-sketch")]
-    create += property_edit(3.65, "history-width", "40", blur_to="history-distance") + [tap(4.14, "history-sketch")]
+    create += [tap(2.74, "history-extrusion")] + property_edit(2.95, "history-distance", "20 / 2") + [tap(3.43, "history-sketch")]
+    create += property_edit(3.65, "history-width", "40", blur_to="history-extrusion")
     create += context_click(4.4, "model-item-body") + [tap(4.68, "item-menu-rename")] + field(4.9, "Test Plate")
     create += [tap(5.45, "model-item-eye-body"), tap(5.68, "model-item-eye-sketch"),
                menu(5.95, "file-save"), event(6.18, "file-dialog", path=str(model))]
@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert by_key(hidden, "model-item-eye-body")["label"] == "Show Test Plate"
     assert by_key(hidden, "model-item-eye-sketch")["label"] == "Show Sketch 01"
     assert not any(e.get("key") == "history-width" for e in hidden)
+    assert by_key(hidden, "history-distance")
+    assert by_key(hidden, "history-extrusion")["label"].startswith("Extrude ·")
     assert has_text(hidden, "Rendered 12 triangles")
     saved = model.read_text()
     assert 'view({ items:' in saved
@@ -180,15 +182,15 @@ with tempfile.TemporaryDirectory() as directory:
     start_split = [menu(.15, "file-open"), event(.35, "file-dialog", path=str(split_path))]
     select_split = [tap(.75, "model-item-body"), tap(1.05, "model-split")]
     world = run(tmp, "world-split", start_split + select_split + [tap(1.35, "model-split-world")], 2.1)
-    assert has_text(world, "Cutting plane · World")
-    assert by_key(world, "history-point-z-negative_1")
+    assert by_key(world, "history-split-negative_1")["label"].startswith("Split ·")
+    assert not has_text(world, "Cutting plane · World")
     assert by_key(world, "model-item-positive_1")["label"] == "Plate"
     assert by_key(world, "model-item-body")["label"] == "Plate"
     face = select_split + [tap(1.35, "model-split-face-fixture")]
     face += context_click(1.95, "model-item-positive_1") + [tap(2.23, "item-menu-rename")] + field(2.46, "Upper plate")
     face += [tap(2.97, "model-item-eye-positive_1"), menu(3.3, "file-save")]
     cut = run(tmp, "face-split", start_split + face, 3.95)
-    assert has_text(cut, "Cutting face · Fixture / top")
+    assert by_key(cut, "history-split-negative_1")["label"].startswith("Split ·")
     assert by_key(cut, "model-item-body")["label"] == "Plate"
     source = split_path.read_text()
     assert 'split(body_1, fixture.face("top"), { keepTargetId: true })' in source
@@ -215,7 +217,8 @@ with tempfile.TemporaryDirectory() as directory:
     subtract += context_click(2.14, "model-item-removed_1") + [tap(2.40, "item-menu-rename")] + field(2.63, "Pocket offcut")
     subtract += [tap(3.14, "model-item-eye-removed_1"), menu(3.43, "file-save")]
     pocket = run(tmp, "subtract-pocket", start_pocket + subtract, 4.05)
-    assert has_text(pocket, "Cutter · Pocket cutter") and has_text(pocket, "Keep Removed · On")
+    assert by_key(pocket, "history-subtract-result_1")["label"].startswith("Subtract ·")
+    assert not has_text(pocket, "Cutter · Pocket cutter")
     source = pocket_path.read_text()
     assert 'subtract(body_1, cutter, { keepRemoved: true })' in source
     assert 'removed_1: { name: "Pocket offcut", visible: false }' in source
@@ -236,8 +239,8 @@ with tempfile.TemporaryDirectory() as directory:
                  tap(1.3, "model-intersect-keep"), tap(1.58, "model-intersect-cutter-cutter"),
                  tap(2.15, "model-item-eye-removed_1"), menu(2.45, "file-save")]
     overlap = run(tmp, "intersect-bodies", start_overlap + intersect, 3.05)
-    assert has_text(overlap, "Keep Removed · On") and has_text(overlap, "Overlap")
-    assert by_key(overlap, "history-intersect-result_1")
+    assert by_key(overlap, "history-intersect-result_1")["label"].startswith("Intersect ·")
+    assert not has_text(overlap, "Keep Removed · On")
     overlap_source = overlap_path.read_text()
     assert 'intersect(body_1, cutter, { keepRemoved: true })' in overlap_source
     reopened_overlap = run(tmp, "reopen-overlap", start_overlap, 1.65)

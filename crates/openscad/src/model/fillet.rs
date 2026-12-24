@@ -2,9 +2,9 @@ use std::{fmt::Write as _, sync::LazyLock};
 
 use super::{BoxFace, box_face::Extents};
 
-const SEGMENTS: usize = 16;
+pub(super) const SEGMENTS: usize = 16;
 
-fn unit(p: [usize; 3]) -> [f64; 3] {
+pub(super) fn unit(p: [usize; 3]) -> [f64; 3] {
     let length = (p.iter().map(|n| n * n).sum::<usize>() as f64).sqrt();
     p.map(|x| x as f64 / length)
 }

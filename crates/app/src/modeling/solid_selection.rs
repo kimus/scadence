@@ -1,24 +1,47 @@
 use super::*;
 use crate::preview::Projection;
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Edge {
+    Box(model::BoxEdge),
+    Seam(usize),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Selection {
     sketch: Option<String>,
     bodies: BTreeSet<String>,
     faces: BTreeSet<(String, usize)>,
-    edges: BTreeSet<(String, model::BoxEdge)>,
+    edges: BTreeSet<(String, Edge)>,
     regions: BTreeSet<(String, usize)>,
+    opening_batch: Vec<model::SlotRim>,
 }
 
 enum ViewportHit<'a> {
     Solid(&'a str, Option<usize>),
-    Edge(&'a str, model::BoxEdge),
+    Edge(&'a str, Edge),
     Region(&'a str, usize),
 }
 
 impl Selection {
     pub(super) fn contains_item(&self, id: &str) -> bool {
         self.sketch.as_deref() == Some(id) || self.bodies.contains(id)
+    }
+
+    pub(super) fn has_region_in(&self, id: &str) -> bool {
+        self.regions.iter().any(|(sketch, _)| sketch == id)
+    }
+
+    pub(super) fn sketch_target(&self) -> Option<&str> {
+        if let Some((sketch, _)) = self.regions.first()
+            && self.bodies.is_empty()
+            && self.faces.is_empty()
+            && self.edges.is_empty()
+            && self.regions.iter().all(|(id, _)| id == sketch)
+        {
+            return Some(sketch);
+        }
+        self.sketch.as_deref()
     }
 
     pub(super) fn single_item(&self) -> Option<&str> {
@@ -43,6 +66,7 @@ impl Selection {
     }
 
     fn add_body(&mut self, id: &str) {
+        self.opening_batch.clear();
         self.sketch = None;
         self.faces.retain(|(body, _)| body != id);
         self.edges.retain(|(body, _)| body != id);
@@ -61,6 +85,7 @@ impl Selection {
     }
 
     fn press(&mut self, hit: Option<ViewportHit<'_>>, shift: bool, double: bool) {
+        self.opening_batch.clear();
         match hit {
             Some(ViewportHit::Solid(body, _) | ViewportHit::Edge(body, _)) if double => {
                 if !shift {
@@ -167,8 +192,11 @@ pub fn clear(tab: &mut Tab) -> bool {
 
 pub fn preview_replaced(tab: &mut Tab) {
     tab.model_ui.extrude_face_hint = None;
+    tab.model_ui.before_solid_press = None;
+    clear_hover(tab);
     tab.model_ui.selection.faces.clear();
     tab.model_ui.selection.edges.clear();
+    tab.model_ui.selection.opening_batch.clear();
     tab.model_ui.selection.regions.clear();
     tab.model_ui
         .selection
@@ -203,6 +231,7 @@ pub fn idle(tab: &Tab) -> bool {
         && !placement::active(tab)
         && extrude::current(tab).is_none()
         && edge_treatment::current(tab).is_none()
+        && tab.model_ui.pattern.is_none()
 }
 
 fn front(tab: &Tab, ray: crate::solid_mesh::Ray) -> Option<(&str, crate::solid_mesh::Hit)> {
@@ -223,16 +252,17 @@ fn front(tab: &Tab, ray: crate::solid_mesh::Ray) -> Option<(&str, crate::solid_m
 }
 
 fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<ViewportHit<'_>> {
-    let mut best = (25., f64::INFINITY);
+    const HIT_RADIUS_SQUARED: f32 = 25.;
+    // Front and back lips can project to the same pixel in Top view.
+    const SCREEN_TIE: f32 = 0.0025;
+    let mut best = (HIT_RADIUS_SQUARED, f64::INFINITY);
     let mut picked = None;
-    for id in &tab.model_ui.box_bodies {
+    for (id, mesh) in &tab.preview.solids {
         if tab.model_ui.hidden_bodies.contains(id) {
             continue;
         }
-        let Some(mesh) = tab.preview.solids.get(id) else {
-            continue;
-        };
-        for (edge, _, segment) in mesh.box_edges() {
+        for (edge, index) in edge_segments(tab, id, mesh) {
+            let segment = mesh.edges[index as usize].segment;
             let Some(([a, b], [wa, wb])) = projection.segment(segment.map(|p| p.map(f64::from)))
             else {
                 continue;
@@ -246,7 +276,7 @@ fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<Viewpo
             let t = (((point[0] - p[0]) * dx + (point[1] - p[1]) * dy) / length).clamp(0., 1.);
             let sample = [p[0] + dx * t, p[1] + dy * t];
             let distance = (point[0] - sample[0]).powi(2) + (point[1] - sample[1]).powi(2);
-            if distance > best.0 {
+            if distance > HIT_RADIUS_SQUARED || distance > best.0 + SCREEN_TIE {
                 continue;
             }
             let ray = projection.ray(sample);
@@ -257,7 +287,7 @@ fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<Viewpo
                 .map(|i| (world[i] - ray.origin[i]) * ray.direction[i])
                 .sum();
             // Compare at the actual edge, not at a cursor several pixels off of it.
-            if (distance, depth) >= best
+            if ((distance - best.0).abs() <= SCREEN_TIE && depth >= best.1)
                 || front(tab, ray).is_some_and(|(_, hit)| {
                     hit.depth < depth - projection.world_per_pixel(world) * 0.01
                 })
@@ -289,17 +319,15 @@ fn hit(tab: &Tab, point: [f32; 2], size: [f32; 2]) -> Option<ViewportHit<'_>> {
         let Some(topology) = &sketch.topology else {
             continue;
         };
-        let [x, y, z] = sketch.origin;
-        let Some(t) = projection.plane_depth(ray, z) else {
+        let Some(t) = Projection::sketch_depth(ray, sketch.plane) else {
             continue;
         };
         if t >= depth - 1e-6 {
             continue;
         }
-        let local = [
-            ray.origin[0] + t * ray.direction[0] - x,
-            ray.origin[1] + t * ray.direction[1] - y,
-        ];
+        let local = sketch.plane.local(std::array::from_fn(|i| {
+            ray.origin[i] + t * ray.direction[i]
+        }));
         if let Some(region) = topology.face_at(local) {
             hit = Some(ViewportHit::Region(&sketch.id, region));
             depth = t;
@@ -376,6 +404,231 @@ pub fn faces<'a>(tab: &'a Tab, id: &'a str) -> impl Iterator<Item = usize> + 'a 
         .filter_map(move |(body, patch)| (current(tab) && body == id).then_some(*patch))
 }
 
+pub(super) struct RimPick<'a> {
+    pub id: &'a str,
+    pub slot: Option<&'a model::SlotRim>,
+    pub slot_end: Option<model::SlotEnd>,
+    pub complete: bool,
+    seams: BTreeSet<usize>,
+}
+
+impl RimPick<'_> {
+    pub fn can_treat(&self) -> bool {
+        self.complete || self.slot_end.is_some()
+    }
+}
+
+pub(super) fn rim_pick<'a>(tab: &'a Tab, model: &model::Model) -> Option<RimPick<'a>> {
+    let selection = &tab.model_ui.selection;
+    let (id, _) = selection.edges.first()?;
+    if !current(tab)
+        || !selection.bodies.is_empty()
+        || !selection.faces.is_empty()
+        || !selection.regions.is_empty()
+        || selection.sketch.is_some()
+        || tab.model_ui.hidden_bodies.contains(id)
+    {
+        return None;
+    }
+    let outer_available = model::top_rim_blank(model, model.feature(id)?).is_some();
+    let seams = selection
+        .edges
+        .iter()
+        .map(|(body, edge)| match edge {
+            Edge::Seam(index) if body == id => Some(*index),
+            _ => None,
+        })
+        .collect::<Option<BTreeSet<_>>>()?;
+    let mesh = tab.preview.solids.get(id)?;
+    let rim = mesh.top_rim_from(&seams);
+    if let Some(rim) = rim
+        .as_ref()
+        .filter(|rim| outer_available && mesh.covers_top_outer_rim(rim))
+    {
+        return Some(RimPick {
+            id,
+            slot: None,
+            slot_end: None,
+            complete: seams == *rim,
+            seams: rim.clone(),
+        });
+    }
+
+    let slots = tab.preview.slot_rims.get(id)?;
+    let arc = if seams.len() == 1 {
+        let (segments, tolerance) = mesh.seam_segments(&seams);
+        let mut matches = slots.iter().flat_map(|slot| {
+            let segments = &segments;
+            [model::SlotEnd::Start, model::SlotEnd::End]
+                .into_iter()
+                .filter(move |&end| slot.matches_end(end, segments.iter().copied(), tolerance))
+                .map(move |end| (slot, end))
+        });
+        let result = matches.next();
+        if matches.next().is_some() {
+            return None;
+        }
+        result
+    } else {
+        None
+    };
+
+    if let Some(rim) = rim {
+        let (segments, tolerance) = mesh.seam_segments(&rim);
+        let mut matches = slots.iter().filter(|slot| {
+            segments
+                .iter()
+                .flatten()
+                .all(|p| slot.on_lip(*p, tolerance))
+        });
+        if let Some(slot) = matches.next() {
+            if matches.next().is_some() {
+                return None;
+            }
+            let slot_end = arc
+                .filter(|(candidate, _)| slot.reference == candidate.reference)
+                .map(|(_, end)| end);
+            return Some(RimPick {
+                id,
+                slot: Some(slot),
+                slot_end,
+                complete: seams == rim,
+                seams: rim,
+            });
+        }
+    }
+    let (slot, end) = arc?;
+    Some(RimPick {
+        id,
+        slot: Some(slot),
+        slot_end: Some(end),
+        complete: true,
+        seams,
+    })
+}
+
+pub(super) fn complete_rim(tab: &mut Tab) {
+    if let Ok(model) = model::read(&tab.document.edit.text)
+        && let Some(rim) = rim_pick(tab, &model)
+    {
+        tab.model_ui.selection.edges = rim
+            .seams
+            .into_iter()
+            .map(|edge| (rim.id.into(), Edge::Seam(edge)))
+            .collect();
+        tab.model_ui.before_solid_press = None;
+    }
+}
+
+pub(super) fn all_slot_rims(tab: &mut Tab, model: &model::Model) {
+    let Some(rim) = rim_pick(tab, model).filter(|rim| rim.slot.is_some_and(|s| s.half > 0.)) else {
+        return;
+    };
+    let id = rim.id.to_owned();
+    let Some(mesh) = tab.preview.solids.get(&id) else {
+        return;
+    };
+    let Some(slots) = tab.preview.slot_rims.get(&id) else {
+        return;
+    };
+    let mut batch = Vec::new();
+    let mut edges = BTreeSet::new();
+    for slot in slots.iter().filter(|s| s.half > 0.) {
+        let Some(seams) = mesh.opening_seams(slot) else {
+            continue;
+        };
+        if seams.iter().any(|&seam| edges.contains(&seam)) {
+            return;
+        }
+        edges.extend(seams);
+        batch.push(slot.clone());
+    }
+    if !(2..=256).contains(&batch.len()) {
+        return;
+    }
+    tab.model_ui.selection.opening_batch = batch;
+    tab.model_ui.selection.edges = edges
+        .into_iter()
+        .map(|seam| (id.clone(), Edge::Seam(seam)))
+        .collect();
+    tab.model_ui.before_solid_press = None;
+}
+
+pub(super) fn opening_batch(tab: &Tab) -> Option<(&str, &[model::SlotRim])> {
+    let selection = &tab.model_ui.selection;
+    let (id, _) = selection.edges.first()?;
+    (current(tab)
+        && !tab.model_ui.hidden_bodies.contains(id)
+        && !selection.opening_batch.is_empty())
+    .then_some((id, &selection.opening_batch))
+}
+
+pub(super) fn treatment_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3])> {
+    let (id, edge) = tab.model_ui.selection.edges.first()?;
+    let mesh = tab.preview.solids.get(id)?;
+    let (_, index) = edge_segments(tab, id, mesh).find(|(candidate, _)| candidate == edge)?;
+    let edge = mesh.edges[index as usize];
+    let point = std::array::from_fn(|i| {
+        (f64::from(edge.segment[0][i]) + f64::from(edge.segment[1][i])) * 0.5
+    });
+    let direction: [f64; 3] =
+        std::array::from_fn(|i| f64::from(edge.normals[0][i] + edge.normals[1][i]));
+    let length = direction.iter().map(|n| n * n).sum::<f64>().sqrt();
+    (length > 1e-8).then(|| (point, direction.map(|v| v / length)))
+}
+
+pub(super) fn selected_solid_owner(tab: &Tab) -> Option<&str> {
+    let selection = &tab.model_ui.selection;
+    if !current(tab)
+        || !selection.regions.is_empty()
+        || selection.sketch.is_some()
+        || !selection.edges.is_empty()
+        || selection.bodies.len() + selection.faces.len() != 1
+    {
+        return None;
+    }
+    let id = selection
+        .bodies
+        .first()
+        .or_else(|| selection.faces.first().map(|(id, _)| id))?;
+    (!tab.model_ui.hidden_bodies.contains(id)).then_some(id.as_str())
+}
+
+pub(super) fn selected_straight_seams(tab: &Tab) -> Option<(&str, Vec<model::StraightSeam>)> {
+    let selection = &tab.model_ui.selection;
+    let (id, _) = selection.edges.first()?;
+    if !current(tab)
+        || selection.edges.len() > 64
+        || !selection.bodies.is_empty()
+        || !selection.faces.is_empty()
+        || !selection.regions.is_empty()
+        || selection.sketch.is_some()
+        || tab.model_ui.hidden_bodies.contains(id)
+    {
+        return None;
+    }
+    let mesh = tab.preview.solids.get(id)?;
+    let named = tab.preview.straight_seams.get(id)?;
+    let mut result = Vec::new();
+    for (body, edge) in &selection.edges {
+        let Edge::Seam(seam) = edge else {
+            return None;
+        };
+        if body != id {
+            return None;
+        }
+        let mut valid = named
+            .iter()
+            .filter(|candidate| mesh.matches_straight_seam(*seam, candidate));
+        let found = valid.next()?;
+        if valid.next().is_some() {
+            return None;
+        }
+        result.push(found.clone());
+    }
+    Some((id, result))
+}
+
 pub(super) fn box_edges(tab: &Tab) -> Option<(&str, Vec<model::BoxEdge>)> {
     let selection = &tab.model_ui.selection;
     let (id, _) = selection.edges.first()?;
@@ -390,7 +643,15 @@ pub(super) fn box_edges(tab: &Tab) -> Option<(&str, Vec<model::BoxEdge>)> {
     {
         return None;
     }
-    Some((id, selection.edges.iter().map(|(_, edge)| *edge).collect()))
+    let edges = selection
+        .edges
+        .iter()
+        .map(|(_, edge)| match edge {
+            Edge::Box(edge) => Some(*edge),
+            Edge::Seam(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((id, edges))
 }
 
 pub(super) fn has_edges(tab: &Tab, id: &str) -> bool {
@@ -413,7 +674,28 @@ pub fn has_edge_accent(tab: &Tab, id: &str) -> bool {
                 .is_some_and(|(body, _)| body == id))
 }
 
-pub fn edge_accent(tab: &Tab, id: &str, edge: model::BoxEdge) -> bool {
+pub(crate) fn edge_segments<'a>(
+    tab: &'a Tab,
+    id: &str,
+    mesh: &'a crate::solid_mesh::Geometry,
+) -> impl Iterator<Item = (Edge, u32)> + 'a {
+    let is_box = tab.model_ui.box_bodies.contains(id);
+    is_box
+        .then(|| {
+            mesh.box_edges()
+                .map(|(edge, index, _)| (Edge::Box(edge), index))
+        })
+        .into_iter()
+        .flatten()
+        .chain(
+            mesh.feature_edges
+                .clone()
+                .filter(move |_| !is_box)
+                .map(|index| (Edge::Seam(mesh.seam_ids[index as usize]), index)),
+        )
+}
+
+pub(crate) fn edge_accent(tab: &Tab, id: &str, edge: Edge) -> bool {
     current(tab)
         && (tab
             .model_ui
@@ -435,37 +717,71 @@ pub(super) fn one_face_selected(tab: &Tab) -> bool {
         && tab.model_ui.selection.edges.is_empty()
 }
 
+pub(super) struct ExtrudableFace {
+    pub reference: String,
+    pub anchor: [f64; 3],
+    pub normal: [f64; 3],
+    pub thickness: Option<f64>,
+    pub edges: Vec<crate::solid_mesh::Segment>,
+}
+
 pub(super) fn extrudable_solid_face<'a>(
     tab: &Tab,
     model: &'a model::Model,
-) -> Option<(
-    &'a model::Feature,
-    crate::solid_mesh::NamedFace,
-    Vec<crate::solid_mesh::Segment>,
-)> {
-    let selection = &tab.model_ui.selection;
+) -> Option<(&'a model::Feature, ExtrudableFace)> {
     if !current(tab) || !one_face_selected(tab) {
         return None;
     }
-    let (body, patch) = selection.faces.first()?;
+    let (body, patch) = tab.model_ui.selection.faces.first()?;
     if tab.model_ui.hidden_bodies.contains(body) {
         return None;
     }
     let feature = model.feature(body)?;
     let mesh = tab.preview.solids.get(body)?;
-    let face = if feature.has_box_faces() || (feature.has_extrusion_caps() && mesh.is_box()) {
-        mesh.named_box_face(*patch)?
-    } else if feature.has_extrusion_caps() {
-        mesh.named_extrusion_cap(*patch)?
+    let named = if feature.has_box_faces() || (feature.has_extrusion_caps(model) && mesh.is_box()) {
+        mesh.named_box_face(*patch)
+    } else if feature.has_extrusion_caps(model) {
+        mesh.named_extrusion_cap(*patch)
     } else {
-        return None;
+        None
+    };
+    let (reference, anchor, normal, thickness) = if let Some(face) = named {
+        (
+            format!("face({:?})", face.face.name()),
+            face.center,
+            face.face.normal().map(f64::from),
+            Some(face.thickness),
+        )
+    } else {
+        let wall = tab
+            .preview
+            .sketch_walls
+            .get(body)?
+            .iter()
+            .find(|wall| mesh.matches_wall(*patch, wall))?;
+        let anchor = std::array::from_fn(|i| (wall.corners[0][i] + wall.corners[2][i]) * 0.5);
+        (
+            format!("wall({:?})", wall.reference),
+            anchor,
+            wall.normal,
+            None,
+        )
     };
     let edges = mesh.patches[*patch]
         .edges
         .clone()
         .map(|i| mesh.edges[i as usize].segment)
         .collect();
-    Some((feature, face, edges))
+    Some((
+        feature,
+        ExtrudableFace {
+            reference,
+            anchor,
+            normal,
+            thickness,
+            edges,
+        },
+    ))
 }
 
 fn extrudable_sketch(tab: &Tab) -> Option<&str> {

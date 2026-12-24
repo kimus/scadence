@@ -60,7 +60,9 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
 
 fn at(tab: &Tab, point: [f32; 2], size: [f32; 2]) -> Option<[f64; 3]> {
     let z = match current(tab)?.sketch.as_deref() {
-        Some(id) => sketch_faces::outline(tab, id)?.origin[2],
+        Some(id) => sketch_faces::outline(tab, id)
+            .filter(|outline| outline.plane.orientation == model::WorldPlane::Xy)
+            .map_or(0., |outline| outline.plane.origin[2]),
         None => 0.,
     };
     let [x, y] = Projection::current(tab, size)

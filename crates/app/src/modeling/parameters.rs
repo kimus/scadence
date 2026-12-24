@@ -127,7 +127,6 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
     let binding = param.binding.clone();
     let submit = binding.clone();
     let blur = binding.clone();
-    let theme = tok::theme(true);
     let mut input = TextInput::new(draft.map_or(&initial, |draft| &draft.text))
         .label(&param.label)
         .on_edit_opt(move |state: &mut State| {
@@ -171,9 +170,21 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
         .build(kit)
         .w_full()
         .key(format!("model-parameter-{}", param.binding));
-    let label = text(&param.label)
+    form_field(kit, &param.label, input, param.description.as_deref()).children(
+        draft.and_then(|draft| draft.error.as_ref()).map(|error| {
+            text(error)
+                .font(type_::LABEL)
+                .color(kit.c.danger.fg)
+                .wrap()
+                .key(format!("model-parameter-error-{}", param.binding))
+        }),
+    )
+}
+
+pub(super) fn form_field(kit: &Kit, label: &str, input: El, help: Option<&str>) -> El {
+    let label = text(label)
         .font(type_::BODY)
-        .color(theme.text)
+        .color(tok::theme(true).text)
         .wrap()
         .w(0.)
         .min_w(0.)
@@ -189,25 +200,12 @@ fn field(tab: &Tab, kit: &Kit, param: &model::Parameter) -> El {
                 .child(label)
                 .child(col().w(0.).min_w(0.).grow(1.).child(input)),
         )
-        .children(
-            param
-                .description
-                .as_deref()
-                .filter(|help| !help.is_empty())
-                .map(|help| {
-                    text(help)
-                        .font(rune::TextStyle::new(11., 400.))
-                        .color(kit.c.text_muted.mix(kit.c.layer_01, 0.12))
-                        .wrap()
-                        .w_full()
-                }),
-        )
-        .children(draft.and_then(|draft| draft.error.as_ref()).map(|error| {
-            text(error)
-                .font(type_::LABEL)
-                .color(kit.c.danger.fg)
+        .children(help.filter(|help| !help.is_empty()).map(|help| {
+            text(help)
+                .font(rune::TextStyle::new(11., 400.))
+                .color(kit.c.text_muted.mix(kit.c.layer_01, 0.12))
                 .wrap()
-                .key(format!("model-parameter-error-{}", param.binding))
+                .w_full()
         }))
 }
 
