@@ -91,13 +91,13 @@
           <h1 id="hero-title"><span>Model directly.</span> <span>Keep the history.</span></h1>
           <p class="lead">Sketch and shape parts in the viewport, revise a step in History, or change the expressions in the Scadence language. It’s all the same editable <code>.scadence</code> model.</p>
           <div class="actions">
-            <a class="button primary" href="#build">Build locally</a>
-            <a class="button" href="#language">Explore the pegboard</a>
+            <a class="button primary" href="https://github.com/kimus/scadence/releases">Download for macOS</a>
+            <a class="button" href="#build">Build locally</a>
           </div>
           <p class="platforms"><strong>Built in Rust with Rune. No Electron, no webview.</strong><br>macOS first. Windows, Linux, iOS, and Android are on the roadmap.</p>
         </div>
         <figure>
-          <img src="assets/pegboard-history.png" width="1600" height="1133" alt="Scadence viewport showing a finished pegboard and its History drawer, with the 0.6 mm chamfer step expanded for all 50 slot rims.">
+          <img src="assets/pegboard-history.png" width="1600" height="1133" alt="Scadence viewport showing a finished pegboard with three slot openings highlighted and the 0.6 mm bevel step expanded in History.">
           <figcaption>A 200 × 200 mm pegboard with 50 staggered slots, built in the viewport. One editable History step bevels all 50 front openings.</figcaption>
         </figure>
       </div>
@@ -117,7 +117,7 @@
           <p class="eyebrow">The Scadence language</p>
           <h2 id="language-title">The source is the model.</h2>
           <p>The declarative, JavaScript-like language describes sketches, solids, and parametric operations. This is one of the two patterns from the pegboard above: five by five copies of the slot cutter.</p>
-          <p><a href="examples/pegboard-finished.scadence" download>Download the pegboard model</a></p>
+          <p><a href="https://github.com/kimus/scadence/blob/main/examples/pegboard-finished.scadence">View the pegboard model</a></p>
         </div>
         <pre tabindex="0" aria-label="Excerpt from the pegboard model"><code><span class="kw">const</span> pattern_3 = pattern(body_2, {
   type: <span class="value">"linear"</span>,
@@ -130,8 +130,9 @@
       <div class="wrap">
         <div>
           <p class="eyebrow">Try the public source</p>
-          <h2 id="build-title">Build locally on macOS.</h2>
-          <p>Install Rustup, Git, CMake, a C++ compiler, and <a href="https://github.com/casey/just">just</a>. Then clone the repository and launch the app.</p>
+          <h2 id="build-title">Build locally</h2>
+          <p>On macOS, install Rustup, Git, CMake, a C++ compiler, and <a href="https://github.com/casey/just">just</a>. Then clone the repository and launch the app.</p>
+          <p>Apple silicon ZIPs are attached to <a href="https://github.com/kimus/scadence/releases">published releases</a>. They are ad hoc signed, not notarized. If no release is listed, use the local build.</p>
           <p>The screenshot and pegboard show the current development workflow. The public default branch may not yet support all the operations pictured.</p>
         </div>
         <pre tabindex="0" aria-label="Build and launch Scadence"><code>git clone https://github.com/kimus/scadence.git

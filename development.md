@@ -4,9 +4,9 @@
 
 Run these commands from the repository root.
 
-## Build locally on macOS
+## Build locally
 
-You'll need Rustup (the toolchain is pinned in `rust-toolchain.toml`), Git,
+On macOS, you’ll need Rustup (the toolchain is pinned in `rust-toolchain.toml`), Git,
 CMake, a C++ compiler for OpenRSCAD's build-time Manifold dependency, and
 [`just`](https://github.com/casey/just).
 
@@ -46,10 +46,17 @@ See the [modeling workflow](modeling-workflow.md) for interaction design,
 [implementation plan](plan.md) for the original handoff, and the
 [roadmap](roadmap.md) for longer-term plans.
 
+## macOS releases
+
+Publishing a GitHub Release starts the [macOS release workflow](../.github/workflows/release-macos.yml).
+It builds and verifies an Apple silicon app, bundles runtime and native dependency
+notices, and attaches `Scadence-macOS-arm64.zip` to that release. Regular pushes
+and pull requests run CI checks but do not package a release. The archive is
+ad hoc signed, not notarized.
+
 ## Landing page
 
-The landing page is static and needs no build step. From the repository root,
-run `python3 -m http.server 8000 --directory docs` and open
-[localhost:8000](http://localhost:8000) for a local preview. The downloadable
-[pegboard](examples/pegboard-finished.scadence) is a copy of the
-[finished example](../.data/example/pegboard-finished.scadence).
+The landing page is static. Run
+`python3 -m http.server 8000 --directory docs` from the repository root
+and open [localhost:8000](http://localhost:8000). The pegboard model links
+to the [finished example](../examples/pegboard-finished.scadence) on GitHub.

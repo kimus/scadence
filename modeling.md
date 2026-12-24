@@ -4,11 +4,11 @@
 
 ## Try a model
 
-1. [Build and launch Scadence](development.md#build-locally-on-macos).
-2. Open [the finished pegboard](../.data/example/pegboard-finished.scadence).
+1. [Build and launch Scadence](development.md#build-locally).
+2. Open [the finished pegboard](../examples/pegboard-finished.scadence).
    Expand a step in **History** to see how it was built, or turn on **Code**
    to see the same model in the Scadence language.
-3. Try the [parametric pegboard](../.data/example/skadis-pegboard.scadence)
+3. Try the [parametric pegboard](../examples/skadis-pegboard.scadence)
    next. In **Parameters**, change **Slots per row** from 5 to 6. The panel
    grows from 200 to 240 mm wide and from 50 to 60 slots without opening Code.
 
@@ -37,7 +37,7 @@ const pattern_3 = pattern(body_2, {
 
 ## Start a sketch
 
-Use **File → New** or open [`.data/example/visual-plate.scadence`](../.data/example/visual-plate.scadence).
+Use **File → New** or open [`examples/visual-plate.scadence`](../examples/visual-plate.scadence).
 Choose **Sketch**. From an oblique view, hover the three unlabeled squares to
 preview the **XY**, **XZ**, or **YZ** grid, then click a square or choose one with
 **Tab** and **Enter**. An exactly face-on view enters its plane directly. To
@@ -69,13 +69,13 @@ change top-level parameters there (for example `const height = 30;` when the
 extrusion uses `height / 2`). Save the model as one `.scadence` file.
 
 The Scadence language supports multiple sketches and independent bodies.
-Use `extrude(sketch, { distance })` or **Solids → Box** to create a solid. Open [the plate-and-fixture example](../.data/example/plate-and-fixture.scadence)
+Use `extrude(sketch, { distance })` or **Solids → Box** to create a solid. Open [the plate-and-fixture example](../examples/plate-and-fixture.scadence)
 to try two bodies. Rename and visibility are item settings, not step properties.
 
 ## Split and Boolean operations
 
 Select a body in Items and choose **Split**. Use **World XY Plane** or the
-**Top** face of another box. [The split-plate example](../.data/example/split-plate.scadence)
+**Top** face of another box. [The split-plate example](../examples/split-plate.scadence)
 uses `split(body_1, fixture.face("top"), { keepTargetId: true })`; changing
 `fixtureHeight` moves the cut. For a fixed or tilted world plane, use
 `plane({ point: [30, 0, 5], normal: [0.1, 0, 1] })` as the second argument.
@@ -86,14 +86,14 @@ preview stays visible and is marked stale.
 
 To cut a pocket, select a body, choose **Subtract**, then pick a solid cutter.
 Turn on **Keep Removed** to retain the cut-out material as its own body; the
-cutter stays unchanged. See [the pocket example](../.data/example/subtract-pocket.scadence).
+cutter stays unchanged. See [the pocket example](../examples/subtract-pocket.scadence).
 **Intersect** keeps the overlap instead; **Keep Removed** retains the part of
 its target outside the cutter. If the bodies don't overlap, Scadence keeps
-the last good preview and reports the failure. See [the overlap example](../.data/example/intersect-overlap.scadence).
+the last good preview and reports the failure. See [the overlap example](../examples/intersect-overlap.scadence).
 
 ## Linear Pattern and Parameters
 
-The [SKÅDIS-style pegboard](../.data/example/skadis-pegboard.scadence)
+The [SKÅDIS-style pegboard](../examples/skadis-pegboard.scadence)
 uses a rounded panel sketch, two offset slot sketches, and two Linear Patterns.
 To build a simpler pegboard with Code closed, draw a **Slot** in Sketching,
 extrude it, select the solid cutter, and open **Linear Pattern**. Set X and Y
@@ -179,12 +179,12 @@ both faces adjoining each selected edge. It must be positive and less than
 half of each box dimension perpendicular to the edge.
 
 The operation keeps the body's name and creates one editable History step.
-Its named box edges follow dimension changes. See the [Chamfer example](../.data/example/chamfer-box.scadence).
+Its named box edges follow dimension changes. See the [Chamfer example](../examples/chamfer-box.scadence).
 
 Choose **Fillet** instead for a round edge, then enter a **Radius**. The same
 size limit applies. At a box corner, you can round one edge or all three
 meeting edges; selections with exactly two are rejected instead of leaving
-a crease or rounding an unselected edge. The [rounded box example](../.data/example/fillet-box.scadence)
+a crease or rounding an unselected edge. The [rounded box example](../examples/fillet-box.scadence)
 fillets all 12 edges and exposes its radius in **Parameters**. Click a flat face
 or a rounded box’s fillet band or corner to select it in cyan. Cylindrical
 walls, such as a slot end, are selectable as a single face too. Rounded surfaces
