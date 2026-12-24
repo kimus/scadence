@@ -5,11 +5,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use rune::Tx;
-use scadence_openscad::{Rendered, TrackedRender, dependency_path, render_model, render_tracked};
+use scadence_openscad::{
+    Rendered, TrackedRender, TreatmentView, dependency_path, render_model_draft,
+    render_model_with_history, render_tracked,
+};
 use scadence_viewport::Mesh;
 
 use crate::{
-    modeling::extrude,
+    modeling::{edge_treatment, extrude},
     tabs::{RenderRevision, Tab, Tabs},
 };
 
@@ -21,17 +24,72 @@ pub struct Render {
     observed: Option<RenderRevision>,
     due: Option<f64>,
     running: Option<Job>,
-    seen_draft: Option<(RenderRevision, u64)>,
+    seen_draft: Option<(RenderRevision, DraftJob)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftJob {
+    Extrude(u64),
+    Edge(u64),
+}
+
+impl DraftJob {
+    fn token(tab: &Tab) -> Option<Self> {
+        extrude::preview_token(tab)
+            .map(Self::Extrude)
+            .or_else(|| edge_treatment::preview_token(tab).map(Self::Edge))
+    }
+    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>) {
+        match self {
+            Self::Extrude(version) => extrude::publish(tab, version, result),
+            Self::Edge(version) => edge_treatment::publish(tab, version, result),
+        }
+    }
 }
 
 struct Job {
     revision: RenderRevision,
-    draft: Option<u64>,
-    receiver: Receiver<(TrackedRender, SolidTopology)>,
+    draft: Option<DraftJob>,
+    receiver: Receiver<(TrackedRender, RenderViews)>,
     saved_paths: BTreeSet<PathBuf>,
 }
 
 type SolidTopology = BTreeMap<String, Arc<crate::solid_mesh::Geometry>>;
+type TreatmentTopology = BTreeMap<String, Vec<TreatmentSurface>>;
+
+#[derive(Default)]
+struct RenderViews {
+    solids: SolidTopology,
+    treatments: TreatmentTopology,
+}
+
+pub struct TreatmentSurface {
+    pub binding: String,
+    pub before: Arc<crate::solid_mesh::SurfaceProbe>,
+    pub after: Arc<crate::solid_mesh::SurfaceProbe>,
+}
+
+fn treatment_surfaces(views: Vec<TreatmentView>) -> TreatmentTopology {
+    let mut probes = BTreeMap::new();
+    let mut topology = TreatmentTopology::new();
+    for view in views {
+        let mut probe = |mesh: &Arc<Mesh>| {
+            probes
+                .entry(Arc::as_ptr(mesh))
+                .or_insert_with(|| Arc::new(crate::solid_mesh::SurfaceProbe::new(mesh)))
+                .clone()
+        };
+        topology
+            .entry(view.body)
+            .or_default()
+            .push(TreatmentSurface {
+                binding: view.binding,
+                before: probe(&view.before),
+                after: probe(&view.after),
+            });
+    }
+    topology
+}
 
 #[derive(Default)]
 pub struct PreviewResult {
@@ -44,6 +102,10 @@ pub struct PreviewResult {
     pub sketch_revision: Option<RenderRevision>,
     pub bodies: Vec<(String, Arc<Mesh>)>,
     pub solids: SolidTopology,
+    pub treatments: TreatmentTopology,
+    pub sketch_walls: BTreeMap<String, Vec<scadence_openscad::model::SketchWall>>,
+    pub slot_rims: BTreeMap<String, Vec<scadence_openscad::model::SlotRim>>,
+    pub straight_seams: BTreeMap<String, Vec<scadence_openscad::model::StraightSeam>>,
 }
 
 impl Render {
@@ -70,6 +132,7 @@ impl Render {
     pub fn poll(&mut self, tabs: &mut Tabs, now: f64, tx: &mut Tx) -> bool {
         if let Some(tab) = tabs.active_mut() {
             extrude::refresh(tab);
+            edge_treatment::refresh(tab);
         }
         let revision = tabs.revision();
         let changed = self.observed != revision;
@@ -88,14 +151,14 @@ impl Render {
         if let Some(job) = &self.running {
             let requested = job.revision;
             let draft = job.draft;
-            let (output, solids) = match job.receiver.try_recv() {
+            let (output, views) = match job.receiver.try_recv() {
                 Ok(output) => output,
                 Err(TryRecvError::Disconnected) => (
                     TrackedRender {
                         result: Err("The rendering worker stopped.".into()),
                         dependencies: BTreeSet::new(),
                     },
-                    SolidTopology::new(),
+                    RenderViews::default(),
                 ),
                 Err(TryRecvError::Empty) => {
                     tx.wake_after(WAIT);
@@ -110,7 +173,7 @@ impl Render {
                 } else if let Some(tab) = tabs.active_mut()
                     && tab.render_revision() == requested
                 {
-                    extrude::publish(tab, version, output.result);
+                    version.publish(tab, output.result);
                 }
             } else if let Some(tab) = tabs.get_mut(requested.0)
                 && tab.render_revision() == requested
@@ -130,7 +193,8 @@ impl Render {
                     let succeeded = output.result.is_ok();
                     tab.preview.finish(requested, output.result);
                     if succeeded {
-                        tab.preview.solids = solids;
+                        tab.preview.solids = views.solids;
+                        tab.preview.treatments = views.treatments;
                         crate::modeling::solid_selection::preview_replaced(tab);
                     }
                     if tab.document.is_model()
@@ -156,7 +220,7 @@ impl Render {
         if self.running.is_none()
             && self.due.is_none()
             && let Some(tab) = tabs.active_mut()
-            && let Some(version) = extrude::preview_token(tab)
+            && let Some(version) = DraftJob::token(tab)
             && self.seen_draft != Some((tab.render_revision(), version))
         {
             let revision = tab.render_revision();
@@ -167,19 +231,30 @@ impl Render {
         redraw
     }
 
-    fn start(&mut self, tab: &mut Tab, revision: RenderRevision, draft: Option<u64>, tx: &mut Tx) {
+    fn start(
+        &mut self,
+        tab: &mut Tab,
+        revision: RenderRevision,
+        draft: Option<DraftJob>,
+        tx: &mut Tx,
+    ) {
         let model = tab.document.is_model();
         if !model && !tab.document.is_scad() {
             tab.preview = PreviewResult::default();
             return;
         }
-        let source = if draft.is_some() {
-            let Some(source) = extrude::candidate(tab) else {
-                return;
-            };
-            source
+        let source = match draft {
+            Some(DraftJob::Extrude(_)) => extrude::candidate(tab),
+            Some(DraftJob::Edge(_)) => edge_treatment::candidate(tab),
+            None => Some(tab.document.edit.text.clone()),
+        };
+        let Some(source) = source else {
+            return;
+        };
+        let probe = if matches!(draft, Some(DraftJob::Extrude(_))) {
+            extrude::overlap_probe(tab)
         } else {
-            tab.document.edit.text.clone()
+            None
         };
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
@@ -188,8 +263,10 @@ impl Render {
         match std::thread::Builder::new()
             .name("openrscad-render".into())
             .spawn(move || {
-                let output = if model {
-                    render_model(&source, path.as_deref())
+                let mut output = if model && draft.is_none() {
+                    render_model_with_history(&source, path.as_deref())
+                } else if model {
+                    render_model_draft(&source, path.as_deref(), probe.as_deref())
                 } else {
                     render_tracked(&source, path.as_deref(), &overrides)
                 };
@@ -215,7 +292,13 @@ impl Render {
                 } else {
                     SolidTopology::new()
                 };
-                let _ = send.send((output, solids));
+                let treatments = output
+                    .result
+                    .as_mut()
+                    .ok()
+                    .map(|r| treatment_surfaces(std::mem::take(&mut r.treatment_views)))
+                    .unwrap_or_default();
+                let _ = send.send((output, RenderViews { solids, treatments }));
             }) {
             Ok(_) => {
                 self.running = Some(Job {
@@ -228,7 +311,7 @@ impl Render {
             }
             Err(error) => {
                 if let Some(version) = draft {
-                    extrude::publish(tab, version, Err(error.to_string()));
+                    version.publish(tab, Err(error.to_string()));
                 } else {
                     tab.preview.finish(revision, Err(error.to_string()));
                 }
@@ -247,8 +330,15 @@ impl PreviewResult {
                 outline,
                 bodies,
                 step_issues,
+                sketch_walls,
+                slot_rims,
+                straight_seams,
+                ..
             }) => {
                 self.outline = outline;
+                self.sketch_walls = sketch_walls;
+                self.slot_rims = slot_rims;
+                self.straight_seams = straight_seams;
                 self.sketch_revision = Some(revision);
                 self.step_issues = step_issues;
                 self.bodies = bodies

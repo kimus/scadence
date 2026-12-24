@@ -18,9 +18,6 @@ Linux, iOS, and Android are on the [roadmap](docs/roadmap.md).
 200 × 200 mm panel with 50 staggered slots. It was built in the viewport,
 including one bevel operation for all 50 front openings.*
 
-The pegboard and viewport screenshots show the current development workflow.
-Some pictured operations aren’t available in the default branch yet.
-
 ## Download
 
 [macOS downloads](https://github.com/kimus/scadence/releases) are attached to
