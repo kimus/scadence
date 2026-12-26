@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as directory:
     angles = [(-.5, -.65), (.32, -1.44), (-1.36, -.14)]
     zooms = [.72, 1.24, 1.83]
     for kind in ("chamfer", "fillet"):
-        model = Path(f".data/example/{kind}-box.scadence").resolve()
+        model = Path(f"examples/{kind}-box.scadence").resolve()
         for ai, (yaw, pitch) in enumerate(angles):
             for zi, zoom in enumerate(zooms):
                 name = f"{kind}-{ai}-{zi}"
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     # Recheck at 3840×2160 physical pixels with a magnified model.
     large = (1920, 1080)
-    model = Path(".data/example/fillet-box.scadence").resolve()
+    model = Path("examples/fillet-box.scadence").resolve()
     image = snapshots / "fillet-large-zoom.png"
     yaw, pitch, zoom = (-1.36, -.55, 1.83)
     elements = run(tmp, "wide-zoom", open_model(model) + camera(yaw, pitch, zoom), 1.83, str(image), size=large)
@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     # A square model should still be square in Top view at a wide window size,
     # even with the Code divider narrowing the actual preview render target.
-    pegboard = Path(".data/example/skadis-pegboard.scadence").resolve()
+    pegboard = Path("examples/skadis-pegboard.scadence").resolve()
     image = snapshots / "pegboard-large-top.png"
     pose = [event(1.16, "drag", x=1030, y=596, dx=50, dy=-110, dur=.24),
             event(1.52, "move", x=100, y=720)]
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as directory:
     project_dir = tmp / "occlusion"
     project_dir.mkdir()
     model = project_dir / "occluded.scadence"
-    original = Path(".data/example/fillet-box.scadence").read_text()
+    original = Path("examples/fillet-box.scadence").read_text()
     model.write_text(original + "\nconst cover = box({ at: [-5,-5,12], size: [40,30,4] });\n")
     image = snapshots / "occluded.png"
     yaw, pitch, zoom = -.5, -math.pi/2, 1.

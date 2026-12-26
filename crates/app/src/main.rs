@@ -239,11 +239,9 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
 
 fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width: f32) -> El {
     let theme = tok::theme(true);
-    let stale = tab
-        .preview
-        .latest
-        .as_ref()
-        .is_some_and(|(revision, _)| *revision != tab.render_revision() || tab.preview.failed);
+    let stale = tab.preview.latest.as_ref().is_some_and(|(revision, _)| {
+        *revision != tab.render_revision() || tab.preview.failed || tab.preview.stale_bodies
+    });
     let open = state.render_log_open;
     let status = if modeling::extrude::current(tab).is_some() {
         ""

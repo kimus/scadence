@@ -14,23 +14,29 @@ Linux, iOS, and Android are on the [roadmap](docs/roadmap.md).
 
 ![Scadence showing the finished pegboard with the History drawer open on the chamfer for 50 slot rims](docs/assets/pegboard-history.png)
 
-*The [finished pegboard](.data/example/pegboard-finished.scadence) is a
+*The [finished pegboard](examples/pegboard-finished.scadence) is a
 200 × 200 mm panel with 50 staggered slots. It was built in the viewport,
 including one bevel operation for all 50 front openings.*
 
+## Download
+
+[macOS downloads](https://github.com/kimus/scadence/releases) are attached to
+published releases as ZIP archives for Apple silicon on the latest macOS.
+Release builds are ad hoc signed, not notarized. If there are no releases yet, build locally below.
+
 ## Try a model
 
-Open the [finished pegboard](.data/example/pegboard-finished.scadence) and
+Open the [finished pegboard](examples/pegboard-finished.scadence) and
 expand a step in **History**, or open **Code** to see how the model is written.
-In the [parametric pegboard](.data/example/skadis-pegboard.scadence), change
+In the [parametric pegboard](examples/skadis-pegboard.scadence), change
 **Slots per row** from 5 to 6 in **Parameters** to grow it from 50 to 60 slots.
 
 To start from scratch, choose **File → New**, then **Sketch**. Draw a closed
 profile, exit Sketching, select the region, and choose **Extrude**.
 
-## Build locally on macOS
+## Build locally
 
-Install Rustup, Git, CMake, a C++ compiler, and [`just`](https://github.com/casey/just).
+On macOS, install Rustup, Git, CMake, a C++ compiler, and [`just`](https://github.com/casey/just).
 From the repository root:
 
 ```sh

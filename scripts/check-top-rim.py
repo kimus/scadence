@@ -8,7 +8,7 @@ import tempfile
 from edge_checks import absent, click, event, field, item, project, run, selection, tap
 
 
-source = Path('.data/example/pegboard-ui.scadence').read_text()
+source = Path('examples/pegboard-ui.scadence').read_text()
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     model = work / 'rim.scadence'
