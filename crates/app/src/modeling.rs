@@ -10,6 +10,7 @@ use crate::{State, files, preview::Projection, tabs::Tab};
 pub mod edge_treatment;
 pub mod extrude;
 mod linear_pattern;
+pub use linear_pattern::confirm as confirm_linear_pattern;
 pub mod parameters;
 pub mod placement;
 pub mod sketch_faces;
@@ -23,6 +24,7 @@ pub struct ModelUi {
     solids_open: bool,
     pub snap_disabled: bool,
     grid_snap_disabled: bool,
+    guides_on: bool,
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
     pub filleted_bodies: BTreeSet<String>,
@@ -617,6 +619,18 @@ pub fn selection_badge(tab: &Tab, kit: &Kit) -> Option<El> {
     )
 }
 
+fn tool_panel_position([x, y]: [f32; 2], [width, height]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
+    let left = if x + 19. + w <= width {
+        x + 19.
+    } else {
+        x - 19. - w
+    };
+    [
+        left.clamp(0., (width - w).max(0.)),
+        (y - 20.).clamp(0., (height - h).max(0.)),
+    ]
+}
+
 fn tools(tab: &Tab, kit: &Kit) -> El {
     let id = tab.id;
     let rail = || {
@@ -640,8 +654,11 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock.child(linear_pattern::controls(tab, kit, draft));
     }
     if let Some(draft) = edge_treatment::current(tab) {
-        return dock
-            .child(edge_treatment::controls(tab, kit, draft).key("model-edge-treatment-controls"));
+        return dock.children(
+            edge_treatment::floating_axis(tab)
+                .is_none()
+                .then(|| edge_treatment::controls(tab, kit, draft)),
+        );
     }
     dock = dock.child(
         action("Sketch", Glyph::Face)
@@ -795,7 +812,7 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .build(kit, "model-extrude"),
         );
     }
-    if solid_selection::one_face_selected(tab) {
+    if solid_selection::face_selection(tab).is_some() {
         dock = dock.child(
             action("Extrude", Glyph::Extrude)
                 .on_press(move |state: &mut State, tx: &mut Tx| {
@@ -835,9 +852,9 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             let seed = target.binding.clone();
             dock = dock.child(
                 action("Linear Pattern", Glyph::Pattern)
-                    .on_press(move |s: &mut State| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         if let Some(tab) = s.tabs.get_mut(id) {
-                            linear_pattern::start(tab, &seed);
+                            linear_pattern::start(tab, &seed, tx);
                         }
                     })
                     .build(kit, "model-linear-pattern"),

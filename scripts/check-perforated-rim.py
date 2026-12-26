@@ -90,4 +90,34 @@ with tempfile.TemporaryDirectory() as work:
         assert f'extrude({binding}.face("top"), {{ distance: 3 }})' in saved, saved
         assert finished.strip() in saved and any((e.get('text') or '').startswith('Rendered ') for e in pulled)
 
-print('Slotted sketch extrusion: outside rim, inside lip, vertical corner, and finished-cap pull')
+        model.write_text(finished)
+        wall = project(rect, (40, 12.5, 2.4), (20, 12.5, 3), math.hypot(20, 12.5, 3))
+        wall_pick = start + [click(1.33, wall)]
+        selected_wall = run(tmp, f'extrude-wall-after-{kind}-pick', wall_pick, 1.65)
+        assert selection(selected_wall) == '1 face' and item(selected_wall, 'model-extrude-arrow')
+        wall_draft = wall_pick + [tap(1.78, 'model-extrude')]
+        moved = run(tmp, f'extrude-wall-after-{kind}', wall_draft + [
+            dict(t=2.26, focus_key='input'), key(2.36, 'a', cmd=True),
+            event(2.46, 'paste', text='3'), dict(t=2.62, focus_key='preview-surface'),
+            key(2.98, 'Enter'), dict(t=3.48, menu='file-save')], 4.20)
+        saved = model.read_text()
+        assert f'extrude({binding}.face("right"), {{ distance: 3 }})' in saved, saved
+        assert finished.strip() in saved and any((e.get('text') or '').startswith('Rendered ') for e in moved)
+
+    # Refine the exact kind of signed straight-edge draft used on a slotted block.
+    model.write_text(SOURCE)
+    front = project(rect, (40,0,2), (20,12.5,3), math.hypot(20,12.5,3))
+    back = project(rect, (40,25,2), (20,12.5,3), math.hypot(20,12.5,3))
+    outward = project(rect, (41,-1,2), (20,12.5,3), math.hypot(20,12.5,3))
+    corners = start + [click(1.33,front)]
+    picked = run(tmp,'signed-corner-start',corners,1.79)
+    x,y,w,h = item(picked,'model-edge-treatment-handle')['rect']
+    draft = corners + [event(1.83,'drag',x=x+w/2,y=y+h/2,
+                 dx=front[0]-outward[0],dy=front[1]-outward[1],dur=.26), click(2.69,back)]
+    pending = run(tmp,'signed-second-corner',draft,3.33)
+    assert selection(pending) == '2 edges' and item(pending,'chamfer-distance'), selection(pending)
+    assert model.read_text() == SOURCE
+    run(tmp,'apply-both-corners',draft+[key(3.43,'Enter'),dict(t=3.91,menu='file-save')],4.49)
+    assert model.read_text().count('["corner",') == 2, model.read_text()
+
+print('Slotted sketch extrusion: outside rim, inside lip, signed corners, and finished cap and wall pulls')

@@ -198,6 +198,7 @@ pub(super) fn add_drawing(
     tab: &mut Tab,
     id: Option<&str>,
     orientation: model::WorldPlane,
+    attachment: Option<&model::FaceAttachment>,
     prefix: &str,
     drawing: &str,
 ) -> Option<(String, String)> {
@@ -219,7 +220,12 @@ pub(super) fn add_drawing(
     } else {
         let [id, _] = model.next_output_bindings(["sketch", "sketch"]);
         let key = format!("{prefix}_1");
-        let plane = if orientation == model::WorldPlane::Xy {
+        let plane = if let Some(attachment) = attachment {
+            model
+                .by_binding(&attachment.target)
+                .filter(|step| step.has_box_faces())?;
+            format!("plane: {}, ", attachment.source())
+        } else if orientation == model::WorldPlane::Xy {
             String::new()
         } else {
             format!(

@@ -395,6 +395,46 @@ const outline = sketch({ drawings: {
         let lower = crate::render_model(&repl, None).result.unwrap();
         assert!(lower.step_issues.is_empty(), "{:?}", lower.step_issues);
         assert_eq!(face_loops(&lower.bodies[0].1, 8.), 2);
+        for (face, axis, sign, boundary) in [("right", 0, 1., 40.), ("front", 1, -1., 0.)] {
+            let extended = format!(
+                "{both}const wider = extrude(eased.face(\"{face}\"), {{ distance: 3 }});\n"
+            );
+            let wider = crate::render_model(&extended, None).result.unwrap();
+            assert!(
+                wider.step_issues.is_empty() && wider.diagnostics.is_empty(),
+                "{tool} {face}: {:?}",
+                wider.step_issues
+            );
+            let mesh = &wider.bodies[0].1;
+            let limit = |mesh: &scadence_viewport::Mesh| {
+                mesh.positions
+                    .iter()
+                    .map(|p| p[axis] * sign)
+                    .fold(f32::NEG_INFINITY, f32::max)
+            };
+            let outer = limit(mesh);
+            assert!((outer - (boundary * sign + 3.)).abs() < 1e-5);
+            assert_eq!(face_loops(mesh, 6.), 2);
+            assert!(!cap_hits(mesh, [20., 12.], 0.) && !cap_hits(mesh, [20., 15.3], 6.));
+            assert!(
+                mesh.positions
+                    .iter()
+                    .filter(|p| (p[axis] * sign - outer).abs() < 1e-5)
+                    .all(|p| p[2] <= 4.75 + 1e-5)
+            );
+            let push = format!(
+                "{both}const narrower = extrude(eased.face(\"{face}\"), {{ distance: -2 }});\n"
+            );
+            let narrower = crate::render_model(&push, None).result.unwrap();
+            assert!(
+                narrower.step_issues.is_empty() && narrower.diagnostics.is_empty(),
+                "{tool} {face}: {:?}",
+                narrower.step_issues
+            );
+            let mesh = &narrower.bodies[0].1;
+            assert!((limit(mesh) - (boundary * sign - 2.)).abs() < 1e-5);
+            assert_eq!(face_loops(mesh, 6.), 2);
+        }
         let renamed = both
             .replace("opening:", "another:")
             .replace("opening.", "another.");

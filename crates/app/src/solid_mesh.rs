@@ -458,8 +458,8 @@ impl Geometry {
                 let exterior_plane = on_box_plane(triangle, bounds, tolerance);
                 if filleted_box {
                     patch.selectable = exterior_plane;
-                } else if exterior_plane && triangle.normal[2].abs() > 1. - 1e-8 {
-                    // A true planar cap remains selectable at a shallow fillet tangent.
+                } else if exterior_plane {
+                    // An outer planar face remains selectable at a shallow fillet tangent.
                     patch.selectable = true;
                 }
             }
@@ -738,8 +738,8 @@ impl Geometry {
         self.named_face(index, true, false)
     }
 
-    /// The finished top or bottom may be inset from the full body bounds.
-    pub fn named_finished_cap(&self, index: usize) -> Option<NamedFace> {
+    /// Finishing can inset any outer face from the full body bounds.
+    pub fn named_finished_face(&self, index: usize) -> Option<NamedFace> {
         self.named_face(index, true, true)
     }
 
@@ -751,17 +751,7 @@ impl Geometry {
         let face = BoxFace::ALL
             .into_iter()
             .find(|f| dot(normal, f.normal().map(f64::from)) > 1. - 1e-8)?;
-        if cap
-            && (!matches!(face, BoxFace::Top | BoxFace::Bottom)
-                || self.patches.iter().enumerate().any(|(i, patch)| {
-                    i != index
-                        && patch.vertices.start < patch.vertices.end
-                        && dot(
-                            normal,
-                            self.triangles[self.order[patch.vertices.start as usize / 3]].normal,
-                        ) > 1. - 1e-8
-                }))
-        {
+        if cap && !allow_inset && !matches!(face, BoxFace::Top | BoxFace::Bottom) {
             return None;
         }
         let (axis, sign) = face.orientation();
@@ -780,6 +770,18 @@ impl Geometry {
             .map(f64::abs)
             .fold(1., f64::max))
             * 1e-6;
+        if cap
+            && self.patches.iter().enumerate().any(|(i, patch)| {
+                if i == index || patch.vertices.is_empty() {
+                    return false;
+                }
+                let triangle = self.triangles[self.order[patch.vertices.start as usize / 3]];
+                dot(normal, triangle.normal) > 1. - 1e-8
+                    && (!allow_inset || (triangle.points[0][axis] - plane).abs() <= tolerance)
+            })
+        {
+            return None;
+        }
         let bounds = triangles
             .iter()
             .map(|&i| self.triangles[i].bounds)
@@ -810,10 +812,11 @@ impl Geometry {
         let mut center = std::array::from_fn(|i| (center_bounds.lo[i] + center_bounds.hi[i]) * 0.5);
         center[axis] = plane;
         if cap {
-            let from = [center[0], center[1], center[2] + f64::from(sign)];
+            let mut from = center;
+            from[axis] += f64::from(sign);
             let ray = Ray {
                 origin: from,
-                direction: [0., 0., -f64::from(sign)],
+                direction: face.normal().map(|n| -f64::from(n)),
                 minimum: 0.,
             };
             if !self

@@ -218,16 +218,48 @@ fn step_button(id: TabId, param: &model::Parameter, increase: bool, kit: &Kit) -
         &param.label,
         format!("model-parameter-{key}-{}", param.binding),
         param.stepped(increase).is_none(),
+        true,
         move |state: &mut State, tx: &mut Tx| step(state, id, &binding, increase, tx),
     )
 }
 
-pub(super) fn step_control<M>(
+pub(super) fn stepped_input(
+    input: TextInput,
+    kit: &Kit,
+    label: &str,
+    key: &str,
+    [down, up]: [Option<f64>; 2],
+    set: impl Fn(&mut State, &mut Tx, f64) + Clone + 'static,
+) -> TextInput {
+    let button = |increase, next: Option<f64>| {
+        let set = set.clone();
+        let direction = if increase { "up" } else { "down" };
+        step_control(
+            kit,
+            increase,
+            label,
+            format!("{key}-{direction}"),
+            next.is_none(),
+            false,
+            move |state: &mut State, tx: &mut Tx| {
+                if let Some(value) = next {
+                    set(state, tx, value);
+                }
+            },
+        )
+    };
+    input
+        .leading(button(false, down))
+        .trailing(button(true, up))
+}
+
+fn step_control<M>(
     kit: &Kit,
     increase: bool,
     label: &str,
     key: String,
     disabled: bool,
+    focusable: bool,
     on_press: impl rune::IntoPressHandler<M>,
 ) -> El {
     let action = if increase { "Increase" } else { "Decrease" };
@@ -245,6 +277,7 @@ pub(super) fn step_control<M>(
     .on_press(on_press)
     .build(kit)
     .radius(0.)
+    .focusable(focusable)
     .key(key);
     let divider = col()
         .w(1.)

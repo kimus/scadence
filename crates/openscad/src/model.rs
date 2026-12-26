@@ -33,7 +33,7 @@ mod sketch;
 pub use pattern::PatternAxis;
 mod split;
 pub use boolean::SolidOperation;
-pub use sketch::{Drawing, LineEnd, Sketch};
+pub use sketch::{Drawing, FaceAttachment, LineEnd, Sketch};
 mod view;
 pub use split::SplitPlane;
 use view::View;
@@ -146,7 +146,7 @@ impl Feature {
         match &self.geometry {
             Geometry::Extrude { sketch, .. } => model
                 .sketch(sketch)
-                .is_some_and(|s| s.orientation == WorldPlane::Xy),
+                .is_some_and(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none()),
             Geometry::SolidExtrude { sketch_backed, .. } => *sketch_backed,
             Geometry::SeamTreatment { target, .. } | Geometry::RimTreatment { target, .. } => model
                 .by_binding(target)
@@ -315,9 +315,15 @@ pub fn read(source: &str) -> Result<Model, String> {
             full
         };
         if matches!(rhs.word(0), "rectangle" | "sketch") && rhs.word(1) == "(" {
-            let item =
-                sketch::read_sketch(name, rhs, &variables, declaration, model.sketches.len() + 1)
-                    .map_err(|message| at(source, statement.span().start, message))?;
+            let item = sketch::read_sketch(
+                &model,
+                name,
+                rhs,
+                &variables,
+                declaration,
+                model.sketches.len() + 1,
+            )
+            .map_err(|message| at(source, statement.span().start, message))?;
             model.sketches.push(item);
         } else if rhs.word(0) == "extrude" && rhs.word(1) == "(" {
             let (selection, options) = rhs.extrusion().map_err(error)?;
@@ -650,23 +656,34 @@ impl Model {
     }
 
     pub fn is_referenced(&self, binding: &str) -> bool {
-        self.features
+        self.sketches.iter().any(|sketch| {
+            sketch
+                .attachment
+                .as_ref()
+                .is_some_and(|a| a.target == binding)
+        }) || self
+            .features
             .iter()
             .any(|f| inputs(f).any(|input| input == binding))
     }
 
     pub fn next_output_bindings(&self, pair: [&str; 2]) -> [String; 2] {
-        for n in 1.. {
-            let names = pair.map(|prefix| format!("{prefix}_{n}"));
-            if names.iter().all(|id| {
-                self.by_binding(id).is_none()
-                    && !self.parameters.iter().any(|(param, _)| param == id)
-                    && self.sketch(id).is_none()
-            }) {
-                return names;
-            }
-        }
-        unreachable!()
+        self.output_bindings(pair).next().unwrap()
+    }
+
+    pub fn output_bindings<'a>(
+        &'a self,
+        pair: [&'a str; 2],
+    ) -> impl Iterator<Item = [String; 2]> + 'a {
+        (1..)
+            .map(move |n| pair.map(|prefix| format!("{prefix}_{n}")))
+            .filter(|names| {
+                names.iter().all(|id| {
+                    self.by_binding(id).is_none()
+                        && !self.parameters.iter().any(|(param, _)| param == id)
+                        && self.sketch(id).is_none()
+                })
+            })
     }
 
     pub fn next_body(&self) -> String {
@@ -723,8 +740,8 @@ impl Model {
                     face,
                 } => {
                     let plane = self.sketch(sketch).unwrap();
-                    let [x, y, z] = plane.translation(source);
-                    let transform = plane.orientation.scad_transform();
+                    let [x, y, z] = plane.world_translation(self, source);
+                    let transform = plane.basis([0.; 3]).scad_transform();
                     let profile =
                         self.profile_scad(sketch, &feature.binding, face.is_some(), profiles);
                     format!(

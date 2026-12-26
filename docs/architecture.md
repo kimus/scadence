@@ -40,3 +40,9 @@ inactive. Switching back shows the cached mesh while a refresh runs. Failures
 leave that tab's last valid mesh marked stale. **File → Re-render** refreshes
 the active tab on demand.
 
+Changing a tool dimension updates the input immediately. Draft geometry jobs
+start at most once every 80 ms and use the newest pending value, rather than
+queuing the intermediate values from a drag. The last completed tool preview
+stays visible until its replacement arrives. An older mesh can be shown, but
+only a preview for the current tool revision can be committed.
+

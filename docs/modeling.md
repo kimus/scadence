@@ -224,7 +224,10 @@ treatment on its top rim. **Select All Slot Rims** selects the intact slot
 openings on one body; the amount applies to all of them in one History step.
 
 On supported edge selections, drag the two-way handle **outward to Fillet**
-or **inward to Chamfer**. Crossing zero changes the operation. **Enter**
+or **inward to Chamfer**. Crossing zero changes the operation. While a box-edge
+or straight-seam treatment is open, click compatible edges on the same body
+to add or remove them without applying. The preview stays neutral and the
+selected edges remain highlighted. **Enter**
 applies the current valid preview, and **Esc** cancels. Click a face made
 by a treatment and choose **Edit Fillet** or **Edit Chamfer** to update
 that exact step, even if another treatment followed it. When a face can't
@@ -236,7 +239,10 @@ be tied to one step, use **History**. Selecting the whole body still offers
 On solids, hover to see a planar face's cyan perimeter. Click to select that
 face, or double-click to select its whole body. Cyan marks both hover and selection. **Shift-click** toggles a face;
 **Shift-double-click** adds the body to the current selection. These gestures
-only change selection, not the model.
+only change selection, not the model. Shift-click compatible faces on the
+same body to extrude them together. During an Extrude draft, click a face to
+add it or remove it from the draft. The faces share one signed distance and
+commit as one undoable edit.
 
 Select any full face of a rectangular solid (created by Box or by extruding
 a rectangle), a supported cap, or a straight side wall of a convex sketch
@@ -246,10 +252,10 @@ that would collapse or cross the outline is rejected.
 **Extrude** pulls it outward with a positive distance or pushes it inward
 with a negative distance. It resizes the selected body, keeps its item ID,
 and must leave some thickness. The saved face follows the box or sketch
-profile. On a finished XY sketch extrusion, pulling a top or bottom cap
-extends its current outline, including any openings. Existing chamfers or
-fillets stay where they were; pushing the cap trims the finished body.
-To thicken the original profile and have its edge treatments follow the cap,
+profile. On a finished XY sketch extrusion, pulling an axis-aligned outer
+face extends its actual outline, including any openings in that face. Existing
+chamfers or fillets stay where they were; pushing the face trims the finished
+body. To thicken the original profile and have its edge treatments follow the cap,
 edit the original **Extrude** step in History. Unsupported faces show a hint
 without changing the model.
 

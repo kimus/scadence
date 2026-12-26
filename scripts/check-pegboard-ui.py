@@ -36,9 +36,9 @@ def slot(t, x, y):
 
 def repeat(t, seed):
     return [tap(t, f'model-item-{seed}'), tap(t+.25, 'model-linear-pattern')] + \
-        field(t+.52, 'model-pattern-count-0', '5') + field(t+1.02, 'model-pattern-spacing-0', '40') + \
-        field(t+1.52, 'model-pattern-count-1', '5') + field(t+2.02, 'model-pattern-spacing-1', '40') + \
-        [tap(t+2.53, 'model-pattern-apply')]
+        field(t+.52, 'model-pattern-count-0', '5')[:-1] + field(t+1.02, 'model-pattern-spacing-0', '40')[:-1] + \
+        field(t+1.52, 'model-pattern-count-1', '5')[:-1] + field(t+2.02, 'model-pattern-spacing-1', '40')[:-1] + \
+        [dict(t=t+2.44, focus_key='model-pattern-spacing-2'), key(t+2.53, 'Tab')]
 
 
 plate = start + [key(1.25, 'r'), click(1.50, xy(0, 0, False)), key(1.76, 'Tab'),

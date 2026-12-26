@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as directory:
     model.write_text(source)
     mixed = run(tmp, "mixed", pick + [dict(t=1.2, hold="shift"), click(1.32, top), dict(t=1.5, hold="")], 1.9)
     assert element(mixed, "model-solid-selection")["text"] == "2 faces"
-    assert absent(mixed, "model-extrude")
+    assert element(mixed, "model-extrude") and element(mixed, "model-extrude-arrow")
 
     rectangular = source.replace("const plate = box({ size: [width, 10, 5] });",
                                  "const outline = rectangle({ at: [0,0], size: [width,10] });\n"

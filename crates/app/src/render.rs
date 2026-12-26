@@ -13,18 +13,20 @@ use scadence_viewport::Mesh;
 
 use crate::{
     modeling::{edge_treatment, extrude},
+    solid_mesh::Geometry,
     tabs::{RenderRevision, Tab, Tabs},
 };
 
 const WAIT: Duration = Duration::from_millis(30);
 const DEBOUNCE: f64 = 0.3;
+const DRAFT_INTERVAL: f64 = 0.08;
 
 #[derive(Default)]
 pub struct Render {
     observed: Option<RenderRevision>,
     due: Option<f64>,
     running: Option<Job>,
-    seen_draft: Option<(RenderRevision, DraftJob)>,
+    drafts: DraftPacer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,11 +41,46 @@ impl DraftJob {
             .map(Self::Extrude)
             .or_else(|| edge_treatment::preview_token(tab).map(Self::Edge))
     }
-    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>) {
+    fn surface(self, tab: &Tab) -> Option<(&str, bool)> {
         match self {
-            Self::Extrude(version) => extrude::publish(tab, version, result),
-            Self::Edge(version) => edge_treatment::publish(tab, version, result),
+            Self::Extrude(_) => {
+                extrude::preview_body(tab).map(|id| (id, tab.model_ui.filleted_bodies.contains(id)))
+            }
+            Self::Edge(_) => edge_treatment::preview_body(tab),
         }
+    }
+
+    fn publish(
+        self,
+        tab: &mut Tab,
+        result: Result<Rendered, String>,
+        geometry: Option<Arc<Geometry>>,
+    ) {
+        match self {
+            Self::Extrude(version) => extrude::publish(tab, version, result, geometry),
+            Self::Edge(version) => edge_treatment::publish(tab, version, result, geometry),
+        }
+    }
+}
+
+#[derive(Default)]
+struct DraftPacer {
+    seen: Option<(RenderRevision, DraftJob)>,
+    next: f64,
+}
+
+impl DraftPacer {
+    /// Pass only the newest draft. Do not accumulate work for intermediate values.
+    fn admit(&mut self, now: f64, request: (RenderRevision, DraftJob)) -> Result<bool, f64> {
+        if self.seen == Some(request) {
+            return Ok(false);
+        }
+        if now < self.next {
+            return Err(self.next);
+        }
+        self.seen = Some(request);
+        self.next = now + DRAFT_INTERVAL;
+        Ok(true)
     }
 }
 
@@ -54,7 +91,12 @@ struct Job {
     saved_paths: BTreeSet<PathBuf>,
 }
 
-type SolidTopology = BTreeMap<String, Arc<crate::solid_mesh::Geometry>>;
+type SolidTopology = BTreeMap<String, Arc<Geometry>>;
+
+pub struct DraftMesh {
+    pub mesh: Arc<Mesh>,
+    pub geometry: Arc<Geometry>,
+}
 type TreatmentTopology = BTreeMap<String, Vec<TreatmentSurface>>;
 
 #[derive(Default)]
@@ -110,8 +152,8 @@ pub struct PreviewResult {
 }
 
 impl Render {
-    pub fn busy(&self) -> bool {
-        self.running.is_some() || self.due.is_some()
+    pub fn committed_busy(&self) -> bool {
+        self.due.is_some() || self.running.as_ref().is_some_and(|job| job.draft.is_none())
     }
 
     pub fn request(&mut self, tabs: &Tabs, tx: &mut Tx) {
@@ -170,11 +212,11 @@ impl Render {
             self.running = None;
             if let Some(version) = draft {
                 if saved_dependency {
-                    self.seen_draft = None;
+                    self.drafts.seen = None;
                 } else if let Some(tab) = tabs.active_mut()
                     && tab.render_revision() == requested
                 {
-                    version.publish(tab, output.result);
+                    version.publish(tab, output.result, views.solids.into_values().next());
                 }
             } else if let Some(tab) = tabs.get_mut(requested.0)
                 && tab.render_revision() == requested
@@ -222,12 +264,16 @@ impl Render {
             && self.due.is_none()
             && let Some(tab) = tabs.active_mut()
             && let Some(version) = DraftJob::token(tab)
-            && self.seen_draft != Some((tab.render_revision(), version))
         {
             let revision = tab.render_revision();
-            self.seen_draft = Some((revision, version));
-            self.start(tab, revision, Some(version), tx);
-            redraw = true;
+            match self.drafts.admit(now, (revision, version)) {
+                Ok(true) => {
+                    self.start(tab, revision, Some(version), tx);
+                    redraw = true;
+                }
+                Ok(false) => {}
+                Err(when) => tx.wake_at(when),
+            }
         }
         redraw
     }
@@ -259,6 +305,9 @@ impl Render {
         };
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
+        let draft_surface = draft
+            .and_then(|job| job.surface(tab))
+            .map(|(id, rounded)| (id.to_owned(), rounded));
         let filleted_bodies = tab.model_ui.filleted_bodies.clone();
         let finished_cap_bodies = tab.model_ui.finished_cap_bodies.clone();
         let (send, receive) = mpsc::channel();
@@ -272,19 +321,28 @@ impl Render {
                 } else {
                     render_tracked(&source, path.as_deref(), &overrides)
                 };
-                let solids = if model && draft.is_none() {
+                let solids = if model {
                     output.result.as_ref().map_or_else(
                         |_| SolidTopology::new(),
                         |rendered| {
                             rendered
                                 .bodies
                                 .iter()
+                                .filter(|(id, _)| {
+                                    draft.is_none()
+                                        || draft_surface
+                                            .as_ref()
+                                            .is_some_and(|(target, _)| target == id)
+                                })
                                 .map(|(id, mesh)| {
                                     (
                                         id.clone(),
-                                        Arc::new(crate::solid_mesh::Geometry::new(
+                                        Arc::new(Geometry::new(
                                             mesh,
-                                            filleted_bodies.contains(id),
+                                            draft_surface.as_ref().map_or_else(
+                                                || filleted_bodies.contains(id),
+                                                |(_, rounded)| *rounded,
+                                            ),
                                             finished_cap_bodies.contains(id),
                                         )),
                                     )
@@ -314,7 +372,7 @@ impl Render {
             }
             Err(error) => {
                 if let Some(version) = draft {
-                    version.publish(tab, Err(error.to_string()));
+                    version.publish(tab, Err(error.to_string()), None);
                 } else {
                     tab.preview.finish(revision, Err(error.to_string()));
                 }
@@ -391,6 +449,39 @@ impl PreviewResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_work_does_not_change_the_committed_render_status() {
+        let (_sender, receiver) = mpsc::channel();
+        let mut render = Render {
+            running: Some(Job {
+                revision: (1, (0, 0), 0, 0),
+                draft: Some(DraftJob::Edge(7)),
+                receiver,
+                saved_paths: BTreeSet::new(),
+            }),
+            ..Default::default()
+        };
+        assert!(!render.committed_busy());
+        render.running.as_mut().unwrap().draft = None;
+        assert!(render.committed_busy());
+    }
+
+    #[test]
+    fn draft_pacing_coalesces_intermediate_edits_and_never_reschedules_an_unchanged_value() {
+        let mut pacer = DraftPacer::default();
+        let request = |version| ((1, (0, 0), 0, 0), DraftJob::Extrude(version));
+        assert_eq!(pacer.admit(0., request(1)), Ok(true));
+        for version in 2..12 {
+            assert_eq!(
+                pacer.admit(f64::from(version as u32) * 0.005, request(version)),
+                Err(DRAFT_INTERVAL)
+            );
+        }
+        assert_eq!(pacer.admit(DRAFT_INTERVAL, request(12)), Ok(true));
+        assert_eq!(pacer.admit(1., request(12)), Ok(false));
+        assert_eq!(pacer.admit(1., request(13)), Ok(true));
+    }
 
     #[test]
     fn keeps_the_last_good_body_during_a_step_failure_and_clears_it_on_success() {

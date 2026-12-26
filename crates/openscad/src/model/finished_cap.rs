@@ -1,5 +1,5 @@
-//! Extend a finished planar cap without rebuilding an earlier sketch profile.
-use super::{BoxFace, SolidExtrudeMode, face, rim};
+//! Extend a finished planar face without rebuilding an earlier sketch profile.
+use super::{BoxFace, SketchPlane, SolidExtrudeMode, face, rim};
 use scadence_viewport::Mesh;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,17 +10,13 @@ pub(crate) fn emit(
     distance: f64,
     mode: SolidExtrudeMode,
 ) -> Result<String, String> {
-    let sign = match face {
-        BoxFace::Top => 1.,
-        BoxFace::Bottom => -1.,
-        _ => return Err("Extrude of a finished sketch body needs a top or bottom cap".into()),
-    };
+    let (axis, sign) = face.orientation();
     if mesh.is_empty()
         || !distance.is_finite()
         || distance == 0.
         || (mode == SolidExtrudeMode::New && distance < 0.)
     {
-        return Err("Cap Extrude needs a nonzero distance, positive for New Body".into());
+        return Err("Face Extrude needs a nonzero distance, positive for New Body".into());
     }
     let (lo, hi) = mesh.positions.iter().fold(
         ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
@@ -31,31 +27,35 @@ pub(crate) fn emit(
             )
         },
     );
-    let z = if sign > 0. { hi[2] } else { lo[2] };
-    let (segments, tolerance) = rim::slots::cap_segments(mesh, z);
-    let mut paths = loops(&segments)
-        .filter(|paths| face::one_connected_profile(paths))
-        .ok_or("Selected face no longer matches one connected finished cap")?;
-    if distance.abs() <= tolerance || (distance < 0. && hi[2] - lo[2] + distance <= tolerance) {
-        return Err("Push must leave some thickness; a cap move must exceed mesh tolerance".into());
+    let coordinate = if sign > 0 { hi[axis] } else { lo[axis] };
+    let mut origin = [0.; 3];
+    origin[axis] = coordinate;
+    let plane = SketchPlane::from_face(face, origin);
+    let (segments, tolerance) = rim::slots::plane_segments(mesh, axis, coordinate);
+    let mut paths = loops(
+        segments
+            .into_iter()
+            .map(|segment| segment.map(|p| plane.local(p))),
+    )
+    .filter(|paths| face::one_connected_profile(paths))
+    .ok_or("Selected face no longer matches one connected finished face")?;
+    if distance.abs() <= tolerance || (distance < 0. && hi[axis] - lo[axis] + distance <= tolerance)
+    {
+        return Err(
+            "Push must leave some thickness; a face move must exceed mesh tolerance".into(),
+        );
     }
     if distance < 0. {
         // Cut the actual body back to the new plane, leaving its other faces unchanged.
-        let stop = z + sign * distance;
-        let origin = [
-            lo[0] - 1.,
-            lo[1] - 1.,
-            if sign > 0. { lo[2] - 1. } else { stop },
-        ];
-        let size = [
-            hi[0] - lo[0] + 2.,
-            hi[1] - lo[1] + 2.,
-            if sign > 0. {
-                stop - lo[2] + 1.
-            } else {
-                hi[2] - stop + 1.
-            },
-        ];
+        let stop = coordinate + f64::from(sign) * distance;
+        let mut origin = lo.map(|p| p - 1.);
+        let mut end = hi.map(|p| p + 1.);
+        if sign > 0 {
+            end[axis] = stop;
+        } else {
+            origin[axis] = stop;
+        }
+        let size: [f64; 3] = std::array::from_fn(|i| end[i] - origin[i]);
         return Ok(format!(
             "intersection() {{ scadence_body_{target}(); translate({origin:?}) cube({size:?}); }}"
         ));
@@ -83,10 +83,11 @@ pub(crate) fn emit(
             p.reverse();
         }
     }
-    let base = z.min(z + sign * distance);
     let polygon = face::polygon(&paths);
-    let extension =
-        format!("translate([0,0,{base}]) linear_extrude(height={distance}) {{ {polygon} }}");
+    let transform = plane.scad_transform();
+    let extension = format!(
+        "translate({origin:?}) {transform}linear_extrude(height={distance}) {{ {polygon} }}"
+    );
     Ok(if mode == SolidExtrudeMode::Add {
         format!("union() {{ scadence_body_{target}(); {extension} }}")
     } else {
@@ -94,14 +95,13 @@ pub(crate) fn emit(
     })
 }
 
-/// The cap has already been triangulated. Only its perimeter edges survive
-/// `cap_segments`; trace closed rings without relying on triangle ordering.
-fn loops(segments: &[[[f64; 3]; 2]]) -> Option<Vec<Vec<face::Point>>> {
+/// Trace closed rings from the face perimeter without relying on triangle ordering.
+fn loops(segments: impl Iterator<Item = [face::Point; 2]>) -> Option<Vec<Vec<face::Point>>> {
     type Key = [u64; 2];
-    let key = |[x, y, _]: [f64; 3]| [x, y].map(|v| if v == 0. { 0 } else { v.to_bits() });
+    let key = |p: face::Point| p.map(|v| if v == 0. { 0 } else { v.to_bits() });
     let mut adjacent = BTreeMap::<Key, Vec<Key>>::new();
     for [a, b] in segments {
-        let (a, b) = (key(*a), key(*b));
+        let (a, b) = (key(a), key(b));
         if a == b {
             return None;
         }

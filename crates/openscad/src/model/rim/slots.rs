@@ -352,7 +352,7 @@ pub(crate) fn sketch_openings(
     (paths, boundary): (&[Vec<face::Point>], &face::Boundary),
     mut evaluate: impl FnMut(&[&str]) -> Option<Vec<f64>>,
 ) -> Vec<SlotRim> {
-    if plane.orientation != WorldPlane::Xy || !height.is_finite() || height <= 0. {
+    if plane.normal()[2] <= 0. || !height.is_finite() || height <= 0. {
         return vec![];
     }
     paths
@@ -424,7 +424,7 @@ fn slot_profile(
 ) -> Option<[f64; 7]> {
     let sketch = model
         .sketch(sketch)
-        .filter(|s| s.orientation == WorldPlane::Xy)?;
+        .filter(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none())?;
     let [Drawing::Slot { fields }] = sketch.drawings.as_slice() else {
         return None;
     };
@@ -449,6 +449,14 @@ fn slot_profile(
 }
 
 pub(crate) fn cap_segments(mesh: &scadence_viewport::Mesh, z: f64) -> (Vec<[[f64; 3]; 2]>, f64) {
+    plane_segments(mesh, 2, z)
+}
+
+pub(crate) fn plane_segments(
+    mesh: &scadence_viewport::Mesh,
+    axis: usize,
+    plane: f64,
+) -> (Vec<[[f64; 3]; 2]>, f64) {
     let tolerance = 8.
         * f64::from(f32::EPSILON)
         * mesh
@@ -462,7 +470,7 @@ pub(crate) fn cap_segments(mesh: &scadence_viewport::Mesh, z: f64) -> (Vec<[[f64
         let vertices = ids.map(|i| mesh.positions[i as usize]);
         if vertices
             .iter()
-            .any(|p| (f64::from(p[2]) - z).abs() > tolerance)
+            .any(|p| (f64::from(p[axis]) - plane).abs() > tolerance)
         {
             continue;
         }

@@ -79,7 +79,14 @@ pub(super) fn point(
         world: plane.world(local),
         source: format!("[{a},{b}]"),
         kind: None,
+        feedback: None,
     };
+    let topology = sketch
+        .id
+        .as_deref()
+        .and_then(|id| sketch_faces::outline(tab, id))
+        .and_then(|outline| outline.topology.as_ref());
+    let units = projection.world_per_pixel(plane.world(raw));
     if !tab.model_ui.snap_disabled {
         let distance = |world| {
             let [a, b] = projection.screen(world);
@@ -109,28 +116,89 @@ pub(super) fn point(
         if origin_distance <= 7. {
             return Some(fixed([0.; 2]));
         }
-        if let Some((edge, t, xy)) =
-            outline
-                .and_then(|o| o.topology.as_ref())
-                .and_then(|topology| {
-                    topology.snap(raw, 7. * projection.world_per_pixel(plane.world(raw)))
-                })
+        if let Some(topology) = topology
+            && let Some((edge, t, xy)) = topology.snap(raw, 7. * units)
             && constraint.accepts(xy)
         {
             let mut p = fixed(xy);
             if tool == Tool::Line {
                 p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
             }
+            p.feedback =
+                topology
+                    .straight_edges()
+                    .find(|(key, _)| *key == edge)
+                    .map(|(_, span)| EdgeFeedback {
+                        span: span.map(|p| plane.world(p)),
+                        extension: false,
+                    });
             return Some(p);
         }
+    }
+    if tab.model_ui.guides_on
+        && let Some(topology) = topology
+        && let Some((xy, span, _)) = topology
+            .straight_edges()
+            .filter_map(|(_, span)| extension(raw, span, 80. * units))
+            .filter(|(xy, _, near)| *near <= 7. * units && constraint.accepts(*xy))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    {
+        let mut p = fixed(xy);
+        p.feedback = Some(EdgeFeedback {
+            span: span.map(|p| plane.world(p)),
+            extension: true,
+        });
+        return Some(p);
     }
     let grid = (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab));
     Some(fixed(constraint.place(raw, grid)))
 }
 
+fn extension(
+    point: [f64; 2],
+    [a, b]: [[f64; 2]; 2],
+    limit: f64,
+) -> Option<([f64; 2], [[f64; 2]; 2], f64)> {
+    let v = [b[0] - a[0], b[1] - a[1]];
+    let length = v[0].hypot(v[1]);
+    if length <= 1e-8 {
+        return None;
+    }
+    let unit = v.map(|d| d / length);
+    let at = (point[0] - a[0]) * unit[0] + (point[1] - a[1]) * unit[1];
+    let (end, sign, distance) = if at < 0. {
+        (a, -1., -at)
+    } else if at > length {
+        (b, 1., at - length)
+    } else {
+        return None;
+    };
+    if distance > limit {
+        return None;
+    }
+    let xy = std::array::from_fn(|i| end[i] + sign * unit[i] * distance);
+    let tail = std::array::from_fn(|i| end[i] + sign * unit[i] * limit);
+    Some((xy, [end, tail], (xy[0] - point[0]).hypot(xy[1] - point[1])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guides_only_snap_beyond_the_finite_line() {
+        let line = [[2., 3.], [12., 3.]];
+        assert_eq!(
+            extension([17., 4.], line, 8.),
+            Some(([17., 3.], [[12., 3.], [20., 3.]], 1.))
+        );
+        assert_eq!(
+            extension([-1., 5.], line, 8.),
+            Some(([-1., 3.], [[2., 3.], [-6., 3.]], 2.))
+        );
+        assert!(extension([7., 3.], line, 8.).is_none());
+        assert!(extension([24., 3.], line, 8.).is_none());
+    }
 
     #[test]
     fn shift_preserves_an_off_grid_anchor_and_rounds_only_the_free_dimension() {

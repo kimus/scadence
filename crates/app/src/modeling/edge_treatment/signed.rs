@@ -1,4 +1,4 @@
-use scadence_viewport::Mesh;
+use crate::{render::DraftMesh, solid_mesh::Geometry};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -12,7 +12,16 @@ pub(super) struct Signed {
     pub(super) signature: Option<(model::EdgeTreatment, String)>,
     token: u64,
     prepared: Option<Prepared>,
-    pub(super) mesh: Option<Arc<Mesh>>,
+    mesh: Option<(u64, DraftMesh)>,
+    pub(super) waiting: bool,
+}
+
+impl Signed {
+    pub(super) fn ready(&self) -> bool {
+        self.mesh
+            .as_ref()
+            .is_some_and(|(version, _)| *version == self.token)
+    }
 }
 
 pub fn refresh(tab: &mut Tab) {
@@ -32,13 +41,30 @@ pub fn refresh(tab: &mut Tab) {
     static TOKEN: AtomicU64 = AtomicU64::new(1);
     signed.token = TOKEN.fetch_add(1, Ordering::Relaxed);
     signed.signature = Some(signature);
-    signed.mesh = None;
     draft.error = if draft.amount.text == "0" {
         None
     } else {
         prepared.as_ref().err().cloned()
     };
     signed.prepared = prepared.ok();
+}
+
+pub(super) fn selection_changed(tab: &mut Tab) {
+    let axis = solid_selection::treatment_axis(tab);
+    if let Some(signed) = tab
+        .model_ui
+        .edge_treatment
+        .as_mut()
+        .and_then(|draft| draft.signed.as_mut())
+    {
+        if let Some((anchor, outward)) = axis {
+            signed.anchor = anchor;
+            signed.outward = outward;
+        }
+        signed.signature = None;
+        // Reject any previous worker result immediately, even at the same distance.
+        refresh(tab);
+    }
 }
 
 pub fn preview_token(tab: &Tab) -> Option<u64> {
@@ -53,7 +79,20 @@ pub fn candidate(tab: &Tab) -> Option<String> {
     Some(source)
 }
 
-pub fn publish(tab: &mut Tab, token: u64, result: Result<scadence_openscad::Rendered, String>) {
+pub fn preview_body(tab: &Tab) -> Option<(&str, bool)> {
+    let draft = current(tab)?;
+    let rounded = (draft.kind == model::EdgeTreatment::Fillet
+        && matches!(draft.selection, Selection::Box(_)))
+        || tab.model_ui.filleted_bodies.contains(&draft.body);
+    Some((&draft.body, rounded))
+}
+
+pub fn publish(
+    tab: &mut Tab,
+    token: u64,
+    result: Result<scadence_openscad::Rendered, String>,
+    geometry: Option<Arc<Geometry>>,
+) {
     if preview_token(tab) != Some(token) {
         return;
     }
@@ -71,32 +110,56 @@ pub fn publish(tab: &mut Tab, token: u64, result: Result<scadence_openscad::Rend
             .bodies
             .into_iter()
             .find(|(id, mesh)| id == &draft.body && !mesh.is_empty())
-            .map(|(_, mesh)| Arc::new(mesh))
+            .zip(geometry)
+            .map(|((_, mesh), geometry)| DraftMesh {
+                mesh: Arc::new(mesh),
+                geometry,
+            })
             .ok_or_else(|| "No preview for this edge treatment".into())
     });
+    signed.waiting = false;
     match result {
         Ok(mesh) => {
-            signed.mesh = Some(mesh);
+            signed.mesh = Some((token, mesh));
             draft.error = None;
         }
         Err(message) => {
-            signed.mesh = None;
             draft.error = Some(message);
         }
     }
 }
 
-pub fn mesh(tab: &Tab) -> Option<&Arc<Mesh>> {
-    current(tab)?.signed.as_ref()?.mesh.as_ref()
+pub fn mesh(tab: &Tab) -> Option<&DraftMesh> {
+    let draft = current(tab)?;
+    if draft.amount.text.trim().parse::<f64>().ok() == Some(0.) {
+        return None;
+    }
+    draft.signed.as_ref()?.mesh.as_ref().map(|(_, mesh)| mesh)
 }
 
 pub fn replaces_body(tab: &Tab, id: &str) -> bool {
     mesh(tab).is_some() && current(tab).is_some_and(|draft| draft.body == id)
 }
 
-pub fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
+pub(super) fn handle_origin(
+    projection: Projection,
+    anchor: [f64; 3],
+    [ux, uy]: [f32; 2],
+) -> [f32; 2] {
+    let [x, y] = projection.screen(anchor);
+    [x + 22. * ux, y + 22. * uy]
+}
+
+pub(super) fn axis(signed: &Signed) -> ([f64; 3], [f64; 3]) {
+    (signed.anchor, signed.outward)
+}
+
+pub(super) fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
     let (anchor, outward) = if let Some(draft) = current(tab) {
         let drag = draft.signed.as_ref()?;
+        if !solid_selection::has_edges(tab, &draft.body) {
+            return None;
+        }
         (drag.anchor, drag.outward)
     } else {
         if !solid_selection::idle(tab) {
@@ -120,8 +183,7 @@ pub fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
         return None;
     }
     let [ux, uy] = delta.map(|v| (v / px) as f32);
-    let [x, y] = projection.screen(anchor);
-    let origin = [x + 22. * ux, y + 22. * uy];
+    let origin = handle_origin(projection, anchor, [ux, uy]);
     if !(16. ..=size[0] - 16.).contains(&origin[0]) || !(16. ..=size[1] - 16.).contains(&origin[1])
     {
         return None;
@@ -175,6 +237,7 @@ pub fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
                                 token: 0,
                                 prepared: None,
                                 mesh: None,
+                                waiting: false,
                             });
                         }
                     }

@@ -146,17 +146,24 @@ fn render_model_impl(
         let parameters = model.parameter_source(source);
         let mut rectangular_sketches = BTreeMap::new();
         for sketch in &model.sketches {
+            let origin = sketch.world_translation(&model, source);
+            let origin: [f64; 3] = sketch_values(
+                &parameters,
+                &origin.each_ref().map(String::as_str),
+                resolver,
+                directory,
+            )?
+            .try_into()
+            .map_err(|_| "Invalid sketch origin")?;
+            let [x, y, _] = origin;
             let evaluated = model::face::geometry(sketch, source, |fields| {
                 sketch_values(&parameters, fields, resolver, directory)
             })?;
-            let [x, y, z] = evaluated.origin;
-            let plane = model::SketchPlane {
-                orientation: sketch.orientation,
-                origin: [x, y, z],
-            };
-            if let Some((true, path)) = sketch
-                .single_profile()
-                .and_then(|i| evaluated.outlines.get(i))
+            let plane = sketch.basis(origin);
+            if sketch.attachment.is_none()
+                && let Some((true, path)) = sketch
+                    .single_profile()
+                    .and_then(|i| evaluated.outlines.get(i))
                 && let Some(bounds) = model::face::rectangle_bounds(path, [x, y])
             {
                 rectangular_sketches.insert(sketch.item.id.as_str(), bounds);
@@ -164,6 +171,11 @@ fn render_model_impl(
             let mut outline = SketchOutline {
                 id: sketch.item.id.clone(),
                 plane,
+                host: sketch
+                    .attachment
+                    .as_ref()
+                    .and_then(|a| model.by_binding(&a.target))
+                    .map(|f| f.body.id.clone()),
                 contours: vec![],
                 open_lines: vec![],
                 topology: None,
@@ -880,6 +892,7 @@ fn mesh_volume(mesh: &Mesh) -> f64 {
 pub struct SketchOutline {
     pub id: String,
     pub plane: model::SketchPlane,
+    pub host: Option<String>,
     pub contours: Vec<Vec<[f32; 3]>>,
     pub open_lines: Vec<Vec<[f32; 3]>>,
     pub topology: Option<model::face::Topology>,

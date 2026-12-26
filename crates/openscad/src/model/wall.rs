@@ -199,7 +199,7 @@ impl Prism {
                 self.vertices[(i + 1) % self.vertices.len()],
             ]
             .map(|uv| self.plane.world(uv));
-            let [u, v, _] = self.plane.orientation.axes();
+            let [u, v, _] = self.plane.axes();
             let [x, y] = self.outward(i);
             let normal = std::array::from_fn(|j| x * u[j] + y * v[j]);
             let top =
@@ -214,7 +214,7 @@ impl Prism {
 
     pub(crate) fn corner_seams(&self) -> impl Iterator<Item = StraightSeam> + '_ {
         let n = self.vertices.len();
-        let [u, v, normal] = self.plane.orientation.axes();
+        let [u, v, normal] = self.plane.axes();
         (0..n).filter_map(move |i| {
             let prev = (i + n - 1) % n;
             let next = (i + 1) % n;
@@ -243,10 +243,7 @@ impl Prism {
 
     pub(crate) fn cap_positions(&self) -> (usize, f64, f64) {
         let normal = self.plane.normal();
-        let axis = self.plane.orientation.axes()[2]
-            .iter()
-            .position(|v| *v != 0.)
-            .expect("world axis");
+        let axis = normal.iter().position(|v| *v != 0.).expect("world axis");
         let bottom = self.plane.origin[axis];
         (axis, bottom, bottom + normal[axis] * self.height)
     }
@@ -353,7 +350,7 @@ impl Prism {
 
     pub(crate) fn emit(&self) -> String {
         let [x, y, z] = self.plane.origin;
-        let transform = self.plane.orientation.scad_transform();
+        let transform = self.plane.scad_transform();
         let polygon = face::polygon(std::slice::from_ref(&self.vertices));
         format!(
             "translate([{x},{y},{z}]) {transform}linear_extrude(height = {}) {{ {polygon} }}",

@@ -81,14 +81,25 @@ pub fn plane_is_edge_on(tab: &crate::tabs::Tab, plane: WorldPlane) -> bool {
         < 0.05
 }
 
-pub fn face_plane(tab: &mut crate::tabs::Tab, existing: bool, plane: SketchPlane) {
-    let aligned = facing_plane(tab) == Some(plane.orientation);
+pub fn face_plane(tab: &mut crate::tabs::Tab, existing: bool, attached: bool, plane: SketchPlane) {
+    let aligned = facing_plane(tab) == Some(plane.orientation)
+        && (!attached
+            || view_direction(&tab.camera)
+                .into_iter()
+                .zip(plane.normal())
+                .map(|(a, b)| f64::from(a) * b)
+                .sum::<f64>()
+                < -0.99999);
     let camera = &mut tab.camera;
     if !aligned {
-        [camera.yaw, camera.pitch] = match plane.orientation {
-            WorldPlane::Xy => [0., -std::f32::consts::FRAC_PI_2],
-            WorldPlane::Xz => [0., 0.],
-            WorldPlane::Yz => [-std::f32::consts::FRAC_PI_2, 0.],
+        use std::f32::consts::{FRAC_PI_2, PI};
+        [camera.yaw, camera.pitch] = match (plane.orientation, plane.reversed) {
+            (WorldPlane::Xy, false) => [0., -FRAC_PI_2],
+            (WorldPlane::Xy, true) => [0., FRAC_PI_2],
+            (WorldPlane::Xz, false) => [0., 0.],
+            (WorldPlane::Xz, true) => [PI, 0.],
+            (WorldPlane::Yz, false) => [-FRAC_PI_2, 0.],
+            (WorldPlane::Yz, true) => [FRAC_PI_2, 0.],
         };
     }
     camera.appearance_open = false;
@@ -274,6 +285,16 @@ impl Projection {
         }
     }
 
+    /// Pull upward when a tool axis points directly at the camera.
+    pub fn drag_axis(self, at: [f64; 3], direction: [f64; 3]) -> ([f64; 2], f64) {
+        let (delta, rate) = self.screen_axis(at, direction);
+        if delta[0].hypot(delta[1]) < 0.3 {
+            self.screen_axis(at, [-self.sp * self.sy, -self.sp * self.cy, self.cp])
+        } else {
+            (delta, rate)
+        }
+    }
+
     /// Local projected movement and perspective rate along a world-space tool axis.
     pub fn screen_axis(self, at: [f64; 3], direction: [f64; 3]) -> ([f64; 2], f64) {
         let [x, y, z] = self.view_point(at);
@@ -351,6 +372,7 @@ struct Uploaded {
     buffer: gpu::Buffer,
     framing: Framing,
     visible: bool,
+    edge_reference: bool,
     accented: bool,
     selected_patches: Vec<usize>,
     accented_edges: Vec<u32>,
@@ -423,33 +445,39 @@ impl Compositor<State> for Preview {
             .preview
             .bodies
             .iter()
-            .map(|(id, mesh)| (Some(id), mesh))
+            .map(|(id, mesh)| (Some(id), mesh, tab.preview.solids.get(id), false))
             .chain(
                 tab.preview
                     .latest
                     .iter()
                     .filter(|_| !visual)
-                    .map(|(_, mesh)| (None, mesh)),
+                    .map(|(_, mesh)| (None, mesh, None, true)),
             )
             .chain(
                 crate::modeling::extrude::mesh(tab)
                     .into_iter()
                     .chain(crate::modeling::edge_treatment::mesh(tab))
-                    .map(|mesh| (None, mesh)),
+                    .map(|draft| (None, &draft.mesh, Some(&draft.geometry), false)),
             );
         let mut count = 0;
         let mut surfaces = Vec::new();
-        for (body, mesh) in drawables {
-            let surface = body.and_then(|id| tab.preview.solids.get(id));
+        for (body, mesh, surface, scad_preview) in drawables {
             surfaces.push(surface.cloned());
             let surface = surface.map(Arc::as_ref);
-            let visible = body.is_none_or(|id| {
+            let edge_reference = body.is_some_and(|id| {
                 !tab.model_ui.hidden_bodies.contains(id)
-                    && !crate::modeling::extrude::replaces_body(tab, id)
-                    && !crate::modeling::edge_treatment::replaces_body(tab, id)
+                    && crate::modeling::edge_treatment::replaces_body(tab, id)
             });
-            // Draft geometry and ordinary SCAD preview keep their accent; modeling bodies use selection.
-            let accented = body.is_none_or(|id| tab.model_ui.is_selected(id));
+            let visible = !edge_reference
+                && body.is_none_or(|id| {
+                    !tab.model_ui.hidden_bodies.contains(id)
+                        && !crate::modeling::extrude::replaces_body(tab, id)
+                });
+            let extruding = crate::modeling::extrude::current(tab).is_some();
+            let accented = scad_preview
+                || body.is_some_and(|id| {
+                    !extruding && !edge_reference && tab.model_ui.is_selected(id)
+                });
             if let Some(current) = self.models.get_mut(count) {
                 if !Arc::ptr_eq(&current.mesh, mesh) || current.framing != framing {
                     *current = upload(device, mesh, framing, surface);
@@ -463,18 +491,20 @@ impl Compositor<State> for Preview {
                 self.models.push(uploaded);
             }
             let uploaded = &mut self.models[count];
+            uploaded.edge_reference = edge_reference;
             uploaded.selected_patches.clear();
             uploaded.accented_edges.clear();
             uploaded.hover_patch = None;
             if let Some(id) = body
                 && !accented
-                && visible
+                && (visible || edge_reference)
             {
-                uploaded
-                    .selected_patches
-                    .extend(crate::modeling::solid_selection::faces(tab, id));
                 use crate::modeling::solid_selection as selection;
-                uploaded.hover_patch = selection::hovered(tab, id);
+                if visible && !extruding {
+                    uploaded.selected_patches.extend(selection::faces(tab, id));
+                    uploaded.selected_patches.sort_unstable();
+                    uploaded.hover_patch = selection::hovered(tab, id);
+                }
                 if selection::has_edge_accent(tab, id)
                     && let Some(surface) = surface
                 {
@@ -527,7 +557,7 @@ impl Compositor<State> for Preview {
         let step = minor_grid_step(radius, zoom) / radius;
         let grid = crate::modeling::workspace::grid_plane(tab);
         let grid_offset = grid.origin.map(|p| (p / radius) as f32);
-        let [u, v, n] = grid.orientation.axes().map(|axis| axis.map(|n| n as f32));
+        let [u, v, n] = grid.axes().map(|axis| axis.map(|n| n as f32));
         let grid_local = [u, v, n].map(|axis| {
             (0..3)
                 .map(|i| axis[i] * (origin[i] + grid_offset[i] - pan[i]))
@@ -657,34 +687,36 @@ impl Compositor<State> for Preview {
                 ..Default::default()
             });
             pass.set_bind_group(0, &scene.targets.edge_group, &[]);
-            for (model, surface) in self
-                .models
-                .iter()
-                .zip(surfaces)
-                .filter(|(model, _)| model.visible)
-            {
-                let (Some(surface), Some(buffer)) = (surface, &model.edges) else {
-                    continue;
-                };
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.set_pipeline(if model.accented {
+            // Keep selection strokes on top of the replacement mesh's ordinary edges.
+            for accent in [false, true] {
+                pass.set_pipeline(if accent {
                     &scene.accent_edges
                 } else {
                     &scene.edges
                 });
-                pass.draw(0..6, surface.feature_edges.clone());
-                if !model.accented {
-                    pass.set_pipeline(&scene.accent_edges);
-                    for &edge in &model.accented_edges {
-                        pass.draw(0..6, edge..edge + 1);
+                for (model, surface) in self.models.iter().zip(&surfaces) {
+                    if !(model.visible || accent && model.edge_reference) {
+                        continue;
                     }
-                    for &patch in &model.selected_patches {
-                        pass.draw(0..6, surface.patches[patch].edges.clone());
+                    let (Some(surface), Some(buffer)) = (surface, &model.edges) else {
+                        continue;
+                    };
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    if model.visible && model.accented == accent {
+                        pass.draw(0..6, surface.feature_edges.clone());
                     }
-                    if let Some(patch) = model.hover_patch
-                        && !model.selected_patches.contains(&patch)
-                    {
-                        pass.draw(0..6, surface.patches[patch].edges.clone());
+                    if accent && !model.accented {
+                        for &edge in &model.accented_edges {
+                            pass.draw(0..6, edge..edge + 1);
+                        }
+                        for &patch in &model.selected_patches {
+                            pass.draw(0..6, surface.patches[patch].edges.clone());
+                        }
+                        if let Some(patch) = model.hover_patch
+                            && !model.selected_patches.contains(&patch)
+                        {
+                            pass.draw(0..6, surface.patches[patch].edges.clone());
+                        }
                     }
                 }
             }
@@ -846,6 +878,7 @@ fn upload(
         framing,
         visible: true,
         accented: false,
+        edge_reference: false,
         selected_patches: Vec::new(),
         accented_edges: Vec::new(),
         hover_patch: None,
