@@ -6,6 +6,7 @@ use openrscad_syntax::lexer::{SpannedToken, Token, lex};
 
 mod boolean;
 mod box_face;
+pub(super) mod finished_cap;
 pub use box_face::{BoxFace, SolidExtrudeMode};
 mod plane;
 pub use plane::{SketchPlane, WorldPlane};
@@ -147,7 +148,32 @@ impl Feature {
                 .sketch(sketch)
                 .is_some_and(|s| s.orientation == WorldPlane::Xy),
             Geometry::SolidExtrude { sketch_backed, .. } => *sketch_backed,
+            Geometry::SeamTreatment { target, .. } | Geometry::RimTreatment { target, .. } => model
+                .by_binding(target)
+                .is_some_and(|body| body.has_extrusion_caps(model)),
             _ => false,
+        }
+    }
+
+    pub fn uses_finished_cap(&self, model: &Model) -> bool {
+        let mut step = self;
+        loop {
+            match &step.geometry {
+                Geometry::SeamTreatment { .. } | Geometry::RimTreatment { .. } => {
+                    return step.has_extrusion_caps(model);
+                }
+                Geometry::SolidExtrude {
+                    sketch_backed: true,
+                    target,
+                    ..
+                } => {
+                    let Some(previous) = model.by_binding(target) else {
+                        return false;
+                    };
+                    step = previous;
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -542,6 +568,7 @@ pub(super) struct ResolvedProfiles {
     pub polygons: BTreeMap<String, String>,
     pub rectangles: BTreeMap<String, [f64; 4]>,
     pub wall_moves: BTreeMap<String, wall::Prism>,
+    pub finished_caps: BTreeMap<String, String>,
 }
 
 impl Model {
@@ -660,6 +687,12 @@ impl Model {
                         "translate([{x},{y},{z}]) {transform}linear_extrude(height = {}) {{ {profile} }} ",
                         source[distance.clone()].trim()
                     )
+                }
+                Geometry::SolidExtrude { sketch_backed: true, target, .. }
+                    if self.by_binding(target).is_some_and(|body| body.uses_finished_cap(self)) =>
+                {
+                    profiles.finished_caps.get(&feature.binding).cloned().unwrap_or_else(||
+                        "assert(false, \"The finished cap must be resolved from the current body\");".into())
                 }
                 Geometry::SolidExtrude {
                     sketch_backed: true,

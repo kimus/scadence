@@ -349,6 +349,25 @@ const outline = sketch({ drawings: {
         let mesh = &inner.bodies[0].1;
         assert!(!cap_hits(mesh, [20., 15.3], 6.) && cap_hits(mesh, [20., 15.3], 0.));
         assert_eq!(face_loops(mesh, 6.), 2);
+        let extended =
+            format!("{both}const raised = extrude(eased.face(\"top\"), {{ distance: 3 }});\n");
+        let raised = crate::render_model(&extended, None).result.unwrap();
+        assert!(
+            raised.step_issues.is_empty() && raised.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            raised.step_issues
+        );
+        let mesh = &raised.bodies[0].1;
+        assert_eq!(face_loops(mesh, 9.), 2);
+        assert!(cap_hits(mesh, [4., 4.], 9.));
+        assert!(!cap_hits(mesh, [20., 15.3], 9.) && !cap_hits(mesh, [20., 0.4], 9.));
+        assert!(cap_hits(mesh, [20., 15.3], 0.) && cap_hits(mesh, [20., 0.4], 0.));
+        assert!(mesh.positions.iter().any(|p| (p[2] - 4.75).abs() < 1e-5));
+        let repl =
+            format!("{extended}const lower = extrude(raised.face(\"top\"), {{ distance: -1 }});\n");
+        let lower = crate::render_model(&repl, None).result.unwrap();
+        assert!(lower.step_issues.is_empty(), "{:?}", lower.step_issues);
+        assert_eq!(face_loops(&lower.bodies[0].1, 8.), 2);
         let renamed = both
             .replace("opening:", "another:")
             .replace("opening.", "another.");

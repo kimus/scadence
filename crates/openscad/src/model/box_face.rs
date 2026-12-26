@@ -104,6 +104,9 @@ pub(super) fn read_extrude(
             "Extrude supports full box faces and top or bottom caps of sketch extrusions".into(),
         );
     }
+    if input.uses_finished_cap(model) && !matches!(face, BoxFace::Top | BoxFace::Bottom) {
+        return Err("Extrude of a finished sketch body needs a top or bottom cap".into());
+    }
     let mode = if let Some(result) = opts.get("result") {
         let options = result.options()?;
         match (options.len(), options.get("mode").map(|mode| mode.text())) {

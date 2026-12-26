@@ -244,7 +244,12 @@ that would collapse or cross the outline is rejected.
 **Extrude** pulls it outward with a positive distance or pushes it inward
 with a negative distance. It resizes the selected body, keeps its item ID,
 and must leave some thickness. The saved face follows the box or sketch
-profile. Unsupported faces show a hint without changing the model.
+profile. On a finished XY sketch extrusion, pulling a top or bottom cap
+extends its current outline, including any openings. Existing chamfers or
+fillets stay where they were; pushing the cap trims the finished body.
+To thicken the original profile and have its edge treatments follow the cap,
+edit the original **Extrude** step in History. Unsupported faces show a hint
+without changing the model.
 
 When the resized body overlaps exactly one other visible body, choose
 **New Body** (keep the bodies separate), **Union** (default), **Intersect**,

@@ -764,7 +764,9 @@ pub(super) fn extrudable_solid_face<'a>(
     }
     let feature = model.feature(body)?;
     let mesh = tab.preview.solids.get(body)?;
-    let named = if feature.has_box_faces() || (feature.has_extrusion_caps(model) && mesh.is_box()) {
+    let named = if feature.uses_finished_cap(model) {
+        mesh.named_finished_cap(*patch)
+    } else if feature.has_box_faces() || (feature.has_extrusion_caps(model) && mesh.is_box()) {
         mesh.named_box_face(*patch)
     } else if feature.has_extrusion_caps(model) {
         mesh.named_extrusion_cap(*patch)

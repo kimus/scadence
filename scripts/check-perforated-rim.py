@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from edge_checks import click, event, field, item, project, run, selection, tap
+from edge_checks import click, event, field, item, key, project, run, selection, tap
 
 SOURCE = '''// scadence-model:1
 const sketch = sketch({ drawings: {
@@ -60,7 +60,23 @@ with tempfile.TemporaryDirectory() as work:
         assert item(selected, 'model-chamfer') and item(selected, 'model-fillet')
         done = run(tmp, f'{kind}-inside', pick_inside + [tap(2.07, f'model-{kind}')] +
                    field(2.48, f'{kind}-{prop}', '0.6') + [dict(t=3.55, menu='file-save')], 4.25)
-        assert 'rim: { extrusion: body, drawing: "opening" }' in model.read_text(), model.read_text()
+        finished = model.read_text()
+        assert 'rim: { extrusion: body, drawing: "opening" }' in finished, finished
         assert any((e.get('text') or '').startswith('Rendered ') for e in done)
 
-print('Slotted sketch extrusion: outside edges and inside slot lip chamfer and fillet')
+        cap = project(rect, (7, 5, 6), (20, 12.5, 3), math.hypot(20, 12.5, 3),
+                      pitch=-math.pi/2, yaw=0)
+        pull = start + [event(.83, 'drag', x=1000, y=700, dx=50, dy=-94, dur=.22),
+                        click(1.13, cap), tap(1.61, 'model-extrude')]
+        draft = run(tmp, f'extrude-after-{kind}-draft', pull, 2.15)
+        assert item(draft, 'model-extrude-distance')
+        submit = pull + [dict(t=2.22, focus_key='input'), key(2.32, 'a', cmd=True),
+                         event(2.42, 'paste', text='3'), dict(t=2.56, focus_key='preview-surface'),
+                         key(2.91, 'Enter'), dict(t=3.45, menu='file-save')]
+        pulled = run(tmp, f'extrude-after-{kind}', submit, 4.12)
+        saved = model.read_text()
+        binding = next(line.split()[1] for line in finished.splitlines() if 'rim: { extrusion:' in line)
+        assert f'extrude({binding}.face("top"), {{ distance: 3 }})' in saved, saved
+        assert finished.strip() in saved and any((e.get('text') or '').startswith('Rendered ') for e in pulled)
+
+print('Slotted sketch extrusion: outside rim, inside lip, and finished-cap pull')

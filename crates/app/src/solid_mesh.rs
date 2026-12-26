@@ -296,7 +296,7 @@ fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> b
 }
 
 impl Geometry {
-    pub fn new(mesh: &Mesh, filleted_box: bool) -> Self {
+    pub fn new(mesh: &Mesh, filleted_box: bool, finished_cap: bool) -> Self {
         let bounds = mesh
             .positions
             .iter()
@@ -453,9 +453,15 @@ impl Geometry {
             let first = edges.len() as u32;
             if round {
                 patch.selectable = true;
-            } else if filleted_box {
+            } else if filleted_box || finished_cap {
                 let triangle = triangles[order[patch.vertices.start as usize / 3]];
-                patch.selectable = on_box_plane(triangle, bounds, tolerance);
+                let exterior_plane = on_box_plane(triangle, bounds, tolerance);
+                if filleted_box {
+                    patch.selectable = exterior_plane;
+                } else if exterior_plane && triangle.normal[2].abs() > 1. - 1e-8 {
+                    // A true planar cap remains selectable at a shallow fillet tangent.
+                    patch.selectable = true;
+                }
             }
             patch.selectable &= !boundary.is_empty();
             if patch.selectable {
@@ -719,7 +725,7 @@ impl Geometry {
 
     /// Call only for a body whose source describes an axis-aligned box.
     pub fn named_box_face(&self, index: usize) -> Option<NamedFace> {
-        self.named_face(index, false)
+        self.named_face(index, false, false)
     }
 
     pub fn is_box(&self) -> bool {
@@ -729,10 +735,15 @@ impl Geometry {
 
     /// The chosen patch must be the whole cap, not one island of a disconnected extrusion.
     pub fn named_extrusion_cap(&self, index: usize) -> Option<NamedFace> {
-        self.named_face(index, true)
+        self.named_face(index, true, false)
     }
 
-    fn named_face(&self, index: usize, cap: bool) -> Option<NamedFace> {
+    /// The finished top or bottom may be inset from the full body bounds.
+    pub fn named_finished_cap(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, true, true)
+    }
+
+    fn named_face(&self, index: usize, cap: bool, allow_inset: bool) -> Option<NamedFace> {
         let patch = self.patches.get(index).filter(|p| p.selectable)?;
         let triangles =
             &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
@@ -775,10 +786,11 @@ impl Geometry {
             .reduce(Bounds::include)?;
         if (bounds.lo[axis] - plane).abs() > tolerance
             || (bounds.hi[axis] - plane).abs() > tolerance
-            || [u, v].into_iter().any(|i| {
-                (bounds.lo[i] - body.lo[i]).abs() > tolerance
-                    || (bounds.hi[i] - body.hi[i]).abs() > tolerance
-            })
+            || (!allow_inset
+                && [u, v].into_iter().any(|i| {
+                    (bounds.lo[i] - body.lo[i]).abs() > tolerance
+                        || (bounds.hi[i] - body.hi[i]).abs() > tolerance
+                }))
         {
             return None;
         }
@@ -794,7 +806,8 @@ impl Geometry {
         if area <= 0. || (!cap && (picked_area - area).abs() > area * 1e-5) {
             return None;
         }
-        let mut center = std::array::from_fn(|i| (body.lo[i] + body.hi[i]) * 0.5);
+        let center_bounds = if allow_inset { bounds } else { body };
+        let mut center = std::array::from_fn(|i| (center_bounds.lo[i] + center_bounds.hi[i]) * 0.5);
         center[axis] = plane;
         if cap {
             let from = [center[0], center[1], center[2] + f64::from(sign)];
@@ -994,7 +1007,7 @@ mod tests {
         let mesh = scadence_openscad::render_buffer("cube([10,8,6]);", None)
             .unwrap()
             .mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         assert_eq!(body.patches.len(), 6);
         assert_eq!(body.feature_edges.len(), 12);
         assert!(
@@ -1060,7 +1073,7 @@ mod tests {
         let result = scadence_openscad::render_model(source, None)
             .result
             .unwrap();
-        let body = Geometry::new(&result.bodies[0].1, false);
+        let body = Geometry::new(&result.bodies[0].1, false, false);
         let pick = |origin, direction| {
             body.hit(
                 Ray {
@@ -1087,7 +1100,7 @@ mod tests {
             "difference() { cube([40,20,10]); hull() for(x=[12,28]) translate([x,10,-1]) cylinder(r=4,h=12,$fn=32); }",
             None,
         ).unwrap().mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         let pick = |origin, direction| {
             // Rays start inside the hole here, so ignore surfaces behind the origin.
             let (i, _) = body
@@ -1126,7 +1139,7 @@ mod tests {
         .unwrap()
         .bodies[0]
             .1;
-        let body = Geometry::new(mesh, true);
+        let body = Geometry::new(mesh, true, false);
         let pick = |origin, direction| {
             body.hit(
                 Ray {
@@ -1163,7 +1176,7 @@ mod tests {
             scadence_openscad::render_buffer("union(){cube(4);translate([10,0,0]) cube(4);}", None)
                 .unwrap()
                 .mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         let hit = |x| {
             body.hit(
                 Ray {

@@ -26,6 +26,7 @@ pub struct ModelUi {
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
     pub filleted_bodies: BTreeSet<String>,
+    pub finished_cap_bodies: BTreeSet<String>,
     edge_treatment: Option<edge_treatment::Draft>,
     hidden_sketches: BTreeSet<String>,
     visibility_revision: Option<crate::document::Revision>,
@@ -239,6 +240,11 @@ pub fn sync_visibility(tab: &mut Tab) -> bool {
             )
         })
         .map(|feature| feature.body.id.clone())
+        .collect();
+    tab.model_ui.finished_cap_bodies = model
+        .bodies()
+        .filter(|f| f.uses_finished_cap(&model))
+        .map(|f| f.body.id.clone())
         .collect();
     let bodies = model
         .features

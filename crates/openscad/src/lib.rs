@@ -233,39 +233,77 @@ fn render_model_impl(
                 distance,
             } = &feature.geometry
             {
-                let rectangular = rectangular_bodies.contains(target.as_str());
-                let error = if disconnected.contains(target.as_str()) {
-                    Some("Cap Extrude needs one connected sketch region")
-                } else if !rectangular
-                    && !matches!(face, model::BoxFace::Top | model::BoxFace::Bottom)
+                if model
+                    .by_binding(target)
+                    .is_some_and(|body| body.uses_finished_cap(&model))
                 {
-                    Some("Side-face Extrude needs a rectangular sketch profile")
-                } else {
-                    None
-                };
-                if let Some(message) = error {
-                    solid.step_issues.insert(
-                        feature.binding.clone(),
-                        StepIssue {
-                            blocked: false,
-                            message: message.into(),
-                        },
-                    );
-                    continue;
-                }
-                if rectangular {
-                    rectangular_bodies.insert(feature.binding.as_str());
-                }
-                if let Some(prism) = prisms.get(target.as_str()).cloned()
-                    && let Ok(values) = sketch_values(
+                    // Evaluate the named cap on the actual treated body. Replaying the
+                    // initial sketch here would silently drop the prior edge treatments.
+                    let previous = render(
+                        &model.lower_resolved(source, target, &profiles),
+                        resolver,
+                        directory,
+                        &[],
+                    )?;
+                    let resolved = sketch_values(
                         &parameters,
                         &[&source[distance.clone()]],
                         resolver,
                         directory,
                     )
-                    && let Some(prism) = prism.move_cap(*face, values[0], *mode)
-                {
-                    prisms.insert(feature.binding.as_str(), prism);
+                    .and_then(|values| {
+                        model::finished_cap::emit(target, &previous.mesh, *face, values[0], *mode)
+                    });
+                    match resolved {
+                        Ok(code) => {
+                            profiles.finished_caps.insert(feature.binding.clone(), code);
+                        }
+                        Err(message) => {
+                            solid.step_issues.insert(
+                                feature.binding.clone(),
+                                StepIssue {
+                                    blocked: false,
+                                    message,
+                                },
+                            );
+                            continue;
+                        }
+                    }
+                } else {
+                    let rectangular = rectangular_bodies.contains(target.as_str());
+                    let error = if disconnected.contains(target.as_str()) {
+                        Some("Cap Extrude needs one connected sketch region")
+                    } else if !rectangular
+                        && !matches!(face, model::BoxFace::Top | model::BoxFace::Bottom)
+                    {
+                        Some("Side-face Extrude needs a rectangular sketch profile")
+                    } else {
+                        None
+                    };
+                    if let Some(message) = error {
+                        solid.step_issues.insert(
+                            feature.binding.clone(),
+                            StepIssue {
+                                blocked: false,
+                                message: message.into(),
+                            },
+                        );
+                        continue;
+                    }
+                    if rectangular {
+                        rectangular_bodies.insert(feature.binding.as_str());
+                    }
+                    if let Some(prism) = prisms.get(target.as_str()).cloned()
+                        && let Ok(values) = sketch_values(
+                            &parameters,
+                            &[&source[distance.clone()]],
+                            resolver,
+                            directory,
+                        )
+                        && let Some(prism) = prism.move_cap(*face, values[0], *mode)
+                    {
+                        prisms.insert(feature.binding.as_str(), prism);
+                    }
                 }
             }
             if let model::Geometry::WallMove {

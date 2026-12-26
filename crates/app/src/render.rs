@@ -259,6 +259,7 @@ impl Render {
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
         let filleted_bodies = tab.model_ui.filleted_bodies.clone();
+        let finished_cap_bodies = tab.model_ui.finished_cap_bodies.clone();
         let (send, receive) = mpsc::channel();
         match std::thread::Builder::new()
             .name("openrscad-render".into())
@@ -283,6 +284,7 @@ impl Render {
                                         Arc::new(crate::solid_mesh::Geometry::new(
                                             mesh,
                                             filleted_bodies.contains(id),
+                                            finished_cap_bodies.contains(id),
                                         )),
                                     )
                                 })
