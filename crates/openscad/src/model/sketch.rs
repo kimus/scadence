@@ -7,6 +7,8 @@ pub struct Sketch {
     pub drawings: Vec<Drawing>,
     pub keys: Vec<String>,
     pub drawing_spans: Vec<Range<usize>>,
+    pub constraints: Vec<super::sketch_constraints::Relation>,
+    pub constraint_span: Option<Range<usize>>,
     pub container: Option<(Range<usize>, bool)>,
     pub origin: Option<[Range<usize>; 3]>,
     pub orientation: WorldPlane,
@@ -34,6 +36,13 @@ pub enum Drawing {
     Slot {
         fields: [Range<usize>; 5],
     },
+    Circle {
+        fields: [Range<usize>; 3],
+    },
+    Arc {
+        fields: [Range<usize>; 6],
+        clockwise: bool,
+    },
 }
 
 pub(super) fn read_sketch(
@@ -43,68 +52,94 @@ pub(super) fn read_sketch(
     declaration: Range<usize>,
     number: usize,
 ) -> Result<Sketch, String> {
-    let (origin, orientation, entries, container) = if rhs.word(0) == "sketch" {
-        let opts = options(rhs)?;
-        if opts.keys().any(|key| !matches!(*key, "plane" | "drawings")) {
-            return Err("Unknown sketch property".into());
-        }
-        let (origin, orientation) = if let Some(plane) = opts.get("plane") {
-            if plane.word(0) != "plane" {
-                return Err("Expected plane({ origin, directions })".into());
-            }
-            let plane = options(*plane)?;
-            if plane
+    let (origin, orientation, entries, container, constraints, constraint_span) =
+        if rhs.word(0) == "sketch" {
+            let opts = options(rhs)?;
+            if opts
                 .keys()
-                .any(|key| !matches!(*key, "origin" | "directions"))
+                .any(|key| !matches!(*key, "plane" | "drawings" | "constraints"))
             {
-                return Err("Unknown sketch plane property".into());
+                return Err("Unknown sketch property".into());
             }
-            let orientation = WorldPlane::ALL
-                .into_iter()
-                .find(|basis| {
-                    plane
-                        .get("directions")
-                        .is_some_and(|d| d.text() == basis.directions())
-                })
-                .ok_or(
-                    "Sketch directions must be XY_DIRECTIONS, XZ_DIRECTIONS, or YZ_DIRECTIONS",
-                )?;
-            let origin = read_vector::<3>(&plane, "origin")?;
-            for field in origin {
-                field.validate(variables)?;
+            let (origin, orientation) = if let Some(plane) = opts.get("plane") {
+                if plane.word(0) != "plane" {
+                    return Err("Expected plane({ origin, directions })".into());
+                }
+                let plane = options(*plane)?;
+                if plane
+                    .keys()
+                    .any(|key| !matches!(*key, "origin" | "directions"))
+                {
+                    return Err("Unknown sketch plane property".into());
+                }
+                let orientation = WorldPlane::ALL
+                    .into_iter()
+                    .find(|basis| {
+                        plane
+                            .get("directions")
+                            .is_some_and(|d| d.text() == basis.directions())
+                    })
+                    .ok_or(
+                        "Sketch directions must be XY_DIRECTIONS, XZ_DIRECTIONS, or YZ_DIRECTIONS",
+                    )?;
+                let origin = read_vector::<3>(&plane, "origin")?;
+                for field in origin {
+                    field.validate(variables)?;
+                }
+                (Some(origin.map(Tokens::span)), orientation)
+            } else {
+                (None, WorldPlane::Xy)
+            };
+            let drawings = opts.get("drawings").ok_or("Missing sketch drawings")?;
+            let keyed = drawings.word(0) == "{";
+            let entries = if keyed {
+                let mut entries: Vec<_> = drawings
+                    .options()?
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect();
+                entries.sort_by_key(|(_, value)| value.span().start);
+                entries
+            } else {
+                drawings
+                    .list("[", "]")?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, drawing)| (format!("drawing_{}", i + 1), drawing))
+                    .collect()
+            };
+            if entries.is_empty() {
+                return Err("A sketch needs at least one drawing".into());
             }
-            (Some(origin.map(Tokens::span)), orientation)
+            if entries.iter().any(|(key, _)| !is_identifier(key)) {
+                return Err("Invalid drawing key".into());
+            }
+            let constraints = opts.get("constraints").copied();
+            if constraints.is_some() && !keyed {
+                return Err("Constraints require keyed drawings".into());
+            }
+            let relations = constraints
+                .map(|entries| super::sketch_constraints::read(entries, variables))
+                .transpose()?
+                .unwrap_or_default();
+            (
+                origin,
+                orientation,
+                entries,
+                Some((drawings.span(), keyed)),
+                relations,
+                constraints.map(Tokens::span),
+            )
         } else {
-            (None, WorldPlane::Xy)
+            (
+                None,
+                WorldPlane::Xy,
+                vec![("drawing_1".into(), rhs)],
+                None,
+                vec![],
+                None,
+            )
         };
-        let drawings = opts.get("drawings").ok_or("Missing sketch drawings")?;
-        let keyed = drawings.word(0) == "{";
-        let entries = if keyed {
-            let mut entries: Vec<_> = drawings
-                .options()?
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect();
-            entries.sort_by_key(|(_, value)| value.span().start);
-            entries
-        } else {
-            drawings
-                .list("[", "]")?
-                .into_iter()
-                .enumerate()
-                .map(|(i, drawing)| (format!("drawing_{}", i + 1), drawing))
-                .collect()
-        };
-        if entries.is_empty() {
-            return Err("A sketch needs at least one drawing".into());
-        }
-        if entries.iter().any(|(key, _)| !is_identifier(key)) {
-            return Err("Invalid drawing key".into());
-        }
-        (origin, orientation, entries, Some((drawings.span(), keyed)))
-    } else {
-        (None, WorldPlane::Xy, vec![("drawing_1".into(), rhs)], None)
-    };
     let drawings = entries
         .iter()
         .map(|(_, drawing)| read_drawing(*drawing, variables))
@@ -123,13 +158,15 @@ pub(super) fn read_sketch(
         drawings,
         keys,
         drawing_spans,
+        constraints,
+        constraint_span,
         container,
         origin,
         orientation,
     })
 }
 
-fn options(rhs: Tokens<'_>) -> Result<Options<'_>, String> {
+pub(super) fn options(rhs: Tokens<'_>) -> Result<Options<'_>, String> {
     if rhs.len() < 2 {
         return Err("Expected a sketch action".into());
     }
@@ -201,6 +238,42 @@ fn read_drawing(rhs: Tokens<'_>, variables: &BTreeSet<&str>) -> Result<Drawing, 
     }
     let [x, y] = read_pair(&opts, "at")?;
     match rhs.word(0) {
+        "circle" => {
+            if opts.keys().any(|key| !matches!(*key, "at" | "radius")) {
+                return Err("Unknown circle property".into());
+            }
+            let radius = opts.get("radius").copied().ok_or("Missing circle radius")?;
+            let fields = [x, y, radius];
+            for v in fields {
+                v.validate(variables)?;
+            }
+            Ok(Drawing::Circle {
+                fields: fields.map(Tokens::span),
+            })
+        }
+        "arc" => {
+            if opts
+                .keys()
+                .any(|key| !matches!(*key, "at" | "from" | "to" | "clockwise"))
+            {
+                return Err("Unknown arc property".into());
+            }
+            let [ax, ay] = read_pair(&opts, "from")?;
+            let [bx, by] = read_pair(&opts, "to")?;
+            let fields = [x, y, ax, ay, bx, by];
+            for v in fields {
+                v.validate(variables)?;
+            }
+            let clockwise = match opts.get("clockwise").map(|v| v.text()) {
+                None | Some("false") => false,
+                Some("true") => true,
+                _ => return Err("Invalid clockwise value".into()),
+            };
+            Ok(Drawing::Arc {
+                fields: fields.map(Tokens::span),
+                clockwise,
+            })
+        }
         "rectangle" => {
             if opts
                 .keys()
@@ -251,17 +324,19 @@ fn read_drawing(rhs: Tokens<'_>, variables: &BTreeSet<&str>) -> Result<Drawing, 
                 fields: fields.map(Tokens::span),
             })
         }
-        _ => Err("Expected a rectangle or slot drawing".into()),
+        _ => Err("Expected a line, rectangle, slot, circle, or arc drawing".into()),
     }
 }
 
 impl Sketch {
     pub fn single_profile(&self) -> Option<usize> {
-        let mut closed = self
-            .drawings
-            .iter()
-            .enumerate()
-            .filter(|(_, drawing)| !matches!(drawing, Drawing::Line { .. }));
+        if !self.constraints.is_empty() {
+            return None;
+        }
+        let mut closed =
+            self.drawings.iter().enumerate().filter(|(_, drawing)| {
+                !matches!(drawing, Drawing::Line { .. } | Drawing::Arc { .. })
+            });
         let (index, _) = closed.next()?;
         closed.next().is_none().then_some(index)
     }
@@ -288,6 +363,8 @@ impl Sketch {
                         })
                         .collect(),
                     Drawing::Slot { fields } => fields[..4].iter().collect(),
+                    Drawing::Circle { fields } => fields.iter().collect(),
+                    Drawing::Arc { fields, .. } => fields.iter().collect(),
                 }
             }))
     }
@@ -296,7 +373,13 @@ impl Sketch {
 impl Drawing {
     pub(super) fn emit(&self, source: &str) -> String {
         match self {
-            Self::Line { .. } => String::new(),
+            Self::Line { .. } | Self::Arc { .. } => String::new(),
+            Self::Circle { fields } => {
+                let [x, y, r] = fields.clone().map(|range| source[range].trim());
+                format!(
+                    "assert(({r})>0, \"Invalid circle radius\") translate([{x},{y}]) circle(r={r},$fn=64);"
+                )
+            }
             Self::Rectangle {
                 fields,
                 radius,

@@ -96,6 +96,7 @@ pub struct PreviewResult {
     pub latest: Option<(RenderRevision, Arc<Mesh>)>,
     pub message: String,
     pub failed: bool,
+    pub stale_constraints: bool,
     pub dependencies: BTreeSet<PathBuf>,
     pub outline: Vec<scadence_openscad::SketchOutline>,
     pub step_issues: std::collections::BTreeMap<String, scadence_openscad::StepIssue>,
@@ -333,6 +334,7 @@ impl PreviewResult {
                 sketch_walls,
                 slot_rims,
                 straight_seams,
+                constraint_blocked_bodies,
                 ..
             }) => {
                 self.outline = outline;
@@ -341,12 +343,25 @@ impl PreviewResult {
                 self.straight_seams = straight_seams;
                 self.sketch_revision = Some(revision);
                 self.step_issues = step_issues;
+                let stale = std::mem::take(&mut self.bodies);
                 self.bodies = bodies
                     .into_iter()
                     .map(|(id, mesh)| (id, Arc::new(mesh)))
                     .collect();
+                self.stale_constraints = false;
+                for (id, mesh) in stale {
+                    if constraint_blocked_bodies.contains(&id)
+                        && !self.bodies.iter().any(|(fresh, _)| fresh == &id)
+                    {
+                        // This remains display-only: the new render has no pick topology for this body.
+                        self.bodies.push((id, mesh));
+                        self.stale_constraints = true;
+                    }
+                }
                 let count = mesh.triangle_count();
-                self.latest = (count != 0).then(|| (revision, Arc::new(mesh)));
+                if !self.stale_constraints || count != 0 {
+                    self.latest = (count != 0).then(|| (revision, Arc::new(mesh)));
+                }
                 let mut message = if count == 0 {
                     "No geometry to preview".to_owned()
                 } else {
@@ -364,5 +379,55 @@ impl PreviewResult {
             }
             Err(error) => format!("Render failed: {error}"),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constraint_failure_retains_the_affected_body_but_refreshes_the_other_body() {
+        let bracket = include_str!("../../../examples/constrained-bracket.scadence");
+        let render = |bracket, size| {
+            scadence_openscad::render_model(
+                &format!("{bracket}\nconst other = box({{ at:[0,0,0], size:[{size},2,2] }});"),
+                None,
+            )
+            .result
+        };
+        let mut preview = PreviewResult::default();
+        preview.finish((1, (0, 0), 0, 0), render(bracket, 2));
+        let old_body = preview
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "solid")
+            .unwrap()
+            .1
+            .clone();
+        let conflict=bracket.replace("    radius: radius", "    impossible: offsetX({refs:[\"right.from\",\"h2.center\"],value:-13}),\n    radius: radius");
+        preview.finish((1, (0, 1), 0, 0), render(&conflict, 4));
+        assert!(preview.stale_constraints);
+        assert!(preview.step_issues["solid"].blocked);
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "solid" && Arc::ptr_eq(mesh, &old_body))
+        );
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "other" && mesh.positions.iter().any(|p| p[0] == 4.))
+        );
+        preview.finish((1, (0, 2), 0, 0), render(bracket, 4));
+        assert!(!preview.stale_constraints && preview.step_issues.is_empty());
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "solid" && !Arc::ptr_eq(mesh, &old_body))
+        );
     }
 }

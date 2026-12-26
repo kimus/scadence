@@ -130,6 +130,29 @@ purple straight-edge extensions, even with the geometry magnet or Grid off.
 Guides save exact coordinates, not links. Turn off all three for free placement
 without changing existing links.
 
+## Constrained sketches
+
+Open the [constrained bracket](../examples/constrained-bracket.scadence) and change
+**Bracket width** in Parameters. Both mounting holes move as needed to keep their
+12 mm edge offsets and their common radius. The Extrude step keeps its selected region.
+
+In Sketch, use **Free Line**, **Circle** (center, rim), or **Arc** (center, start,
+end), then choose **Constraints**. Click a point or curve and Shift-click to
+select a second one. The available relations depend on that selection. Driving
+lengths, horizontal and vertical offsets, and radii can use a model parameter or
+an expression. A constraint row highlights its geometry; a driving row can be
+edited, and any row can be removed. Free Line saves numeric endpoints rather
+than directional snap links; snapping alone does not save a solver relation.
+
+The first set covers fixed points, coincidence, horizontal/vertical,
+parallel/perpendicular, concentricity, equal lengths or radii, and line-to-arc
+tangency. Tangency must meet the drawn line and arc, not just their extensions.
+An under-constrained sketch can still extrude if it defines a closed region.
+Redundant compatible relations are reported; conflicting edits from Sketch do
+not commit. Conflicts entered in Code or through a parameter can be repaired
+without losing the source. General point-on-object, symmetry, angles, splines,
+and automatic constraints from snapping are not part of this first pass.
+
 ## Sketch selection, face attachments, and Extrude
 
 Click a visible enclosed sketch region to select it in the viewport and

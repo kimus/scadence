@@ -22,6 +22,7 @@ pub struct Rendered {
     pub diagnostics: String,
     pub outline: Vec<SketchOutline>,
     pub step_issues: BTreeMap<String, StepIssue>,
+    pub constraint_blocked_bodies: BTreeSet<String>,
     pub bodies: Vec<(String, Mesh)>,
     pub overlaps: Vec<Overlap>,
     pub sketch_walls: BTreeMap<String, Vec<model::SketchWall>>,
@@ -140,13 +141,29 @@ fn render_model_impl(
             straight_seams: BTreeMap::new(),
             treatment_views: Vec::new(),
             step_issues: BTreeMap::new(),
+            constraint_blocked_bodies: BTreeSet::new(),
         };
+        let mut constraint_failures = BTreeSet::new();
         let parameters = model.parameter_source(source);
         let mut rectangular_sketches = BTreeMap::new();
         for sketch in &model.sketches {
-            let evaluated = model::face::geometry(sketch, source, |fields| {
+            let evaluated = match model::face::geometry(sketch, source, |fields| {
                 sketch_values(&parameters, fields, resolver, directory)
-            })?;
+            }) {
+                Ok(geometry) => geometry,
+                Err(message) if !sketch.constraints.is_empty() => {
+                    constraint_failures.insert(sketch.item.id.as_str());
+                    solid.step_issues.insert(
+                        sketch.item.id.clone(),
+                        StepIssue {
+                            blocked: false,
+                            message,
+                        },
+                    );
+                    continue;
+                }
+                Err(message) => return Err(message),
+            };
             let [x, y, z] = evaluated.origin;
             let plane = model::SketchPlane {
                 orientation: sketch.orientation,
@@ -166,6 +183,7 @@ fn render_model_impl(
                 open_lines: vec![],
                 topology: None,
                 topology_error: None,
+                constraints: evaluated.constraints,
             };
             for (closed, path) in evaluated.outlines {
                 let line = path
@@ -214,6 +232,12 @@ fn render_model_impl(
         let mut prisms: BTreeMap<&str, model::wall::Prism> = BTreeMap::new();
         for feature in &model.features {
             if model::inputs(feature).any(|binding| solid.step_issues.contains_key(binding)) {
+                if model::inputs(feature).any(|binding| constraint_failures.contains(binding)) {
+                    constraint_failures.insert(feature.binding.as_str());
+                    solid
+                        .constraint_blocked_bodies
+                        .insert(feature.body.id.clone());
+                }
                 solid.step_issues.insert(
                     feature.binding.clone(),
                     StepIssue {
@@ -786,6 +810,7 @@ pub struct SketchOutline {
     pub open_lines: Vec<Vec<[f32; 3]>>,
     pub topology: Option<model::face::Topology>,
     pub topology_error: Option<String>,
+    pub constraints: Option<model::sketch_constraints::Report>,
 }
 
 #[derive(Debug)]
@@ -832,6 +857,17 @@ fn treatment_pairs(model: &model::Model) -> Vec<(&str, &str, &str)> {
         }
     }
     pairs
+}
+
+/// Check a proposed source edit without rebuilding solid bodies.
+pub fn check_sketch_constraints(source: &str, id: &str) -> Result<(), String> {
+    let model = model::read(source)?;
+    let sketch = model.sketch(id).ok_or("Missing sketch")?;
+    let parameters = model.parameter_source(source);
+    model::face::geometry(sketch, source, |fields| {
+        sketch_values(&parameters, fields, &NullResolver, "")
+    })
+    .map(|_| ())
 }
 
 fn sketch_values(
@@ -966,6 +1002,7 @@ fn render(
         diagnostics,
         outline: Vec::new(),
         step_issues: BTreeMap::new(),
+        constraint_blocked_bodies: BTreeSet::new(),
         bodies: Vec::new(),
         overlaps: Vec::new(),
         sketch_walls: BTreeMap::new(),

@@ -305,6 +305,7 @@ pub(crate) struct SketchGeometry {
     pub origin: [f64; 3],
     pub outlines: Vec<(bool, Vec<Point>)>,
     pub topology: Result<Topology, String>,
+    pub constraints: Option<super::sketch_constraints::Report>,
 }
 
 pub(crate) fn geometry(
@@ -315,6 +316,7 @@ pub(crate) fn geometry(
     let origin: [f64; 3] = evaluate(&sketch.translation(source))?
         .try_into()
         .map_err(|_| "Invalid sketch origin")?;
+    let solved = super::sketch_constraints::solve(sketch, source, &mut evaluate)?;
     let mut edges = Vec::<Edge>::new();
     let mut centers = BTreeMap::<String, Point>::new();
     let mut outlines = Vec::new();
@@ -372,7 +374,14 @@ pub(crate) fn geometry(
                             }
                         }
                     };
-                    let (a, b) = (point(&ends[0])?, point(&ends[1])?);
+                    let (a, b) = if let (Some(a), Some(b)) = (
+                        solved.points.get(&format!("{key}.from")),
+                        solved.points.get(&format!("{key}.to")),
+                    ) {
+                        (*a, *b)
+                    } else {
+                        (point(&ends[0])?, point(&ends[1])?)
+                    };
                     if near(a, b) {
                         return Err("Sketch line endpoints must be distinct".into());
                     }
@@ -382,6 +391,97 @@ pub(crate) fn geometry(
                         ([0., 0.], [1., 1.], 0.),
                         None,
                         vec![("line", Curve::Line(a, b))],
+                    )
+                }
+                Drawing::Circle { fields } => {
+                    let [x, y, r] = evaluate(&vals(fields))?
+                        .try_into()
+                        .map_err(|_| "Invalid circle")?;
+                    let center = solved
+                        .points
+                        .get(&format!("{key}.center"))
+                        .copied()
+                        .unwrap_or([x, y]);
+                    let radius = solved.radii.get(key).copied().unwrap_or(r);
+                    if radius <= EPS {
+                        return Err("Sketch circle needs a positive radius".into());
+                    }
+                    let pi = std::f64::consts::PI;
+                    (
+                        true,
+                        false,
+                        ([0., 0.], [1., 1.], 0.),
+                        Some(center),
+                        vec![
+                            (
+                                "upper",
+                                Curve::Arc {
+                                    center,
+                                    radius,
+                                    start: 0.,
+                                    sweep: pi,
+                                },
+                            ),
+                            (
+                                "lower",
+                                Curve::Arc {
+                                    center,
+                                    radius,
+                                    start: pi,
+                                    sweep: pi,
+                                },
+                            ),
+                        ],
+                    )
+                }
+                Drawing::Arc { fields, clockwise } => {
+                    let [x, y, ax, ay, bx, by] = evaluate(&vals(fields))?
+                        .try_into()
+                        .map_err(|_| "Invalid arc")?;
+                    let get = |role, fallback| {
+                        solved
+                            .points
+                            .get(&format!("{key}.{role}"))
+                            .copied()
+                            .unwrap_or(fallback)
+                    };
+                    let center = get("center", [x, y]);
+                    let a = get("from", [ax, ay]);
+                    let b = get("to", [bx, by]);
+                    let u = sub(a, center);
+                    let v = sub(b, center);
+                    let radius = norm(u);
+                    if radius <= EPS
+                        || (radius - norm(v)).abs() > EPS.max(radius * 1e-8)
+                        || near(a, b)
+                    {
+                        return Err(
+                            "Sketch arc needs distinct endpoints at the same positive radius"
+                                .into(),
+                        );
+                    }
+                    let start = u[1].atan2(u[0]);
+                    let end = v[1].atan2(v[0]);
+                    let tau = std::f64::consts::TAU;
+                    let sweep = if *clockwise {
+                        -(start - end).rem_euclid(tau)
+                    } else {
+                        (end - start).rem_euclid(tau)
+                    };
+                    (
+                        false,
+                        false,
+                        ([0., 0.], [1., 1.], 0.),
+                        Some(center),
+                        vec![(
+                            "arc",
+                            Curve::Arc {
+                                center,
+                                radius,
+                                start,
+                                sweep,
+                            },
+                        )],
                     )
                 }
                 Drawing::Rectangle {
@@ -526,11 +626,40 @@ pub(crate) fn geometry(
         outlines.push((closed, points));
         edges.extend(curves);
     }
+    for relation in sketch
+        .constraints
+        .iter()
+        .filter(|r| r.kind == super::sketch_constraints::Kind::Tangent)
+    {
+        let find = |name| edges.iter().find(|e| e.key == name).map(|e| &e.curve);
+        let [a, b] = [&relation.refs[0], &relation.refs[1]];
+        let (line, arc) = if let Some(line) = find(format!("{a}.line")) {
+            (Some(line), find(format!("{b}.arc")))
+        } else {
+            (find(format!("{b}.line")), find(format!("{a}.arc")))
+        };
+        let contact = if let (Some(Curve::Line(p, q)), Some(curve @ Curve::Arc { center, .. })) =
+            (line, arc)
+        {
+            let d = sub(*q, *p);
+            let t = dot(sub(*center, *p), d) / dot(d, d);
+            (-EPS..=1. + EPS).contains(&t) && curve.param(add(*p, mul(d, t))).is_some()
+        } else {
+            false
+        };
+        if !contact {
+            return Err(format!(
+                "Constraint {}: tangent contact is outside the line or arc",
+                relation.id
+            ));
+        }
+    }
     edges.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(SketchGeometry {
         origin,
         outlines,
         topology: Topology::build(edges, centers),
+        constraints: solved.report,
     })
 }
 
@@ -790,6 +919,34 @@ impl Topology {
             .flat_map(|&e| {
                 let (curve, a, b) = self.range(e);
                 curve.sample(a, b)
+            })
+            .collect()
+    }
+
+    pub fn constraint_paths(&self, reference: &str) -> Vec<Vec<Point>> {
+        let edge = |key| self.edges.iter().find(|e| e.key == key).map(|e| &e.curve);
+        if let Some((key, role)) = reference.rsplit_once('.') {
+            let curve = edge(format!("{key}.line"))
+                .or_else(|| edge(format!("{key}.arc")))
+                .or_else(|| edge(format!("{key}.upper")));
+            let position = match (role, curve) {
+                ("from", Some(c)) => Some(c.at(0.)),
+                ("to", Some(c)) => Some(c.at(1.)),
+                ("center", Some(Curve::Arc { center, .. })) => Some(*center),
+                _ => None,
+            };
+            return position.map(|p| vec![vec![p]]).unwrap_or_default();
+        }
+        ["line", "arc", "upper", "lower"]
+            .into_iter()
+            .filter_map(|suffix| {
+                let curve = edge(format!("{reference}.{suffix}"))?;
+                Some(
+                    curve
+                        .sample(0., 1.)
+                        .chain(std::iter::once(curve.at(1.)))
+                        .collect(),
+                )
             })
             .collect()
     }

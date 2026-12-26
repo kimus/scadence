@@ -13,7 +13,7 @@ impl Constraint {
             return Self::Free;
         };
         match tool {
-            Tool::Line | Tool::Slot => Self::Axis {
+            Tool::Line | Tool::FreeLine | Tool::Slot | Tool::Circle | Tool::Arc => Self::Axis {
                 anchor,
                 moving: usize::from((raw[1] - anchor[1]).abs() > (raw[0] - anchor[0]).abs()),
             },

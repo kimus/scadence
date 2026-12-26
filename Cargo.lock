@@ -1693,6 +1693,7 @@ dependencies = [
  "openrscad-syntax",
  "scadence-viewport",
  "serde_json",
+ "sketch-solver",
  "tempfile",
 ]
 
@@ -1770,6 +1771,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "sketch-solver"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16a28c6d45150c881bf048f58cc2327f60ffa54586e80da8c44ffed48e20c11e"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "slab"

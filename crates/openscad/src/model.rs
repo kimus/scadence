@@ -29,6 +29,7 @@ pub use straight_seam::{SeamRef, StraightSeam};
 #[cfg(test)]
 mod pegboard_test;
 mod sketch;
+pub mod sketch_constraints;
 pub use pattern::PatternAxis;
 mod split;
 pub use boolean::SolidOperation;
@@ -477,6 +478,7 @@ pub(super) fn inputs(feature: &Feature) -> impl Iterator<Item = &str> {
         ],
         Geometry::Boolean { target, cutter, .. } => [Some(target.as_str()), Some(cutter.as_str())],
         Geometry::Pattern { seed, .. } => [Some(seed.as_str()), None],
+        Geometry::Extrude { sketch, .. } => [Some(sketch.as_str()), None],
         Geometry::SolidExtrude { target, .. }
         | Geometry::SeamTreatment { target, .. }
         | Geometry::RimTreatment { target, .. }

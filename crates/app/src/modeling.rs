@@ -1116,7 +1116,9 @@ impl Field {
                     fields.get(*index).cloned().or_else(|| radius.clone())
                 }
                 model::Drawing::Slot { fields } => fields.get(*index).cloned(),
-                model::Drawing::Line { .. } => None,
+                model::Drawing::Line { .. }
+                | model::Drawing::Circle { .. }
+                | model::Drawing::Arc { .. } => None,
             },
             Self::Distance(id) => match &model.by_binding(id)?.geometry {
                 model::Geometry::Extrude { distance, .. }
@@ -1574,6 +1576,8 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                             ("Rectangle", &["X", "Y", "Width", "Depth"])
                         }
                         model::Drawing::Line { .. } => ("Line", &[]),
+                        model::Drawing::Circle { .. } => ("Circle", &[]),
+                        model::Drawing::Arc { .. } => ("Arc", &[]),
                         model::Drawing::Slot { .. } => {
                             ("Slot", &["X", "Y", "Width", "Overall Length", "Angle"])
                         }
