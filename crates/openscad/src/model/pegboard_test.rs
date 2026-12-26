@@ -335,6 +335,29 @@ const outline = sketch({ drawings: {
         }
         assert_eq!(face_loops(mesh, 6.), 2);
         assert!(!cap_hits(mesh, [20., 12.], 0.) && !cap_hits(mesh, [20., 12.], 6.));
+        assert_eq!(out.slot_rims["body"].len(), 1);
+        let rim = out.slot_rims["body"][0].reference.source();
+        assert_eq!(rim, "{ extrusion: body, drawing: \"opening\" }");
+        let both =
+            format!("{code}const eased = {tool}(finished, {{ rim: {rim}, {field}: 0.6 }});\n");
+        let inner = crate::render_model(&both, None).result.unwrap();
+        assert!(
+            inner.step_issues.is_empty() && inner.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            inner.step_issues
+        );
+        let mesh = &inner.bodies[0].1;
+        assert!(!cap_hits(mesh, [20., 15.3], 6.) && cap_hits(mesh, [20., 15.3], 0.));
+        assert_eq!(face_loops(mesh, 6.), 2);
+        let renamed = both
+            .replace("opening:", "another:")
+            .replace("opening.", "another.");
+        let broken = crate::render_model(&renamed, None).result.unwrap();
+        assert!(
+            broken.step_issues["eased"]
+                .message
+                .contains("no longer matches")
+        );
         let near_opening = crate::render_model(&code.replace("slot_y = 12", "slot_y = 4"), None)
             .result
             .unwrap();

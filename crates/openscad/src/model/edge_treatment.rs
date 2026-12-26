@@ -203,12 +203,29 @@ pub(super) fn read(
         };
         let cuts = rim::slots::available_cuts(model, feature);
         for (i, opening) in openings.iter().enumerate() {
-            if !cuts.iter().any(|(cut, _)| cut.binding == opening.cut) {
-                return Err("Each opening rim must reference a Subtract step on this body".into());
+            use rim::slots::SlotOrigin;
+            match &opening.origin {
+                SlotOrigin::Cut { binding, .. }
+                    if !cuts.iter().any(|(cut, _)| &cut.binding == binding) =>
+                {
+                    return Err(
+                        "Each cutter rim must reference a Subtract step on this body".into(),
+                    );
+                }
+                SlotOrigin::Sketch { extrusion, .. }
+                    if !straight_seam::sketch_ancestor(model, feature).is_some_and(|step| {
+                        &step.binding == extrusion
+                            && matches!(step.geometry, Geometry::Extrude { .. })
+                    }) =>
+                {
+                    return Err(
+                        "Each sketch slot rim must reference an Extrude step on this body".into(),
+                    );
+                }
+                _ => {}
             }
             if openings[..i].iter().any(|other| {
-                other.cut == opening.cut
-                    && other.index == opening.index
+                other.origin == opening.origin
                     && (other.end == opening.end || other.end.is_none() || opening.end.is_none())
             }) {
                 return Err("Two selections reference the same opening edge".into());

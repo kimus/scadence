@@ -200,9 +200,12 @@ cuts. Click any top outside edge and choose **Select Outer Rim**, then
 choose **Chamfer** or **Fillet**. Treating the outside rim leaves
 the lower rim and slot openings unchanged. To treat one through-slot, click
 a top lip edge, choose **Select Slot Rim**, then choose **Chamfer** or
-**Fillet**. This follows the slot cutter and its pattern instance, without
-changing neighboring slots or the back opening. To treat just one rounded
-end of a slot, select its curve and choose **Chamfer** or **Fillet** directly.
+**Fillet**. This works for a Subtract cutter (including a pattern instance)
+or a complete Slot drawn as a hole in an XY sketch and extruded with the
+part. You can treat the inside lip after chamfering the outside edges.
+The treatment follows its source references without changing neighboring slots
+or the back opening. To treat just one rounded end, select its curve and choose
+**Chamfer** or **Fillet** directly.
 The cut stops where that end meets the straight sides. Arbitrary Boolean
 edges aren't treatment targets yet. The four original straight
 top seams of a rounded blank are an exception: select just one to use

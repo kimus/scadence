@@ -51,4 +51,16 @@ with tempfile.TemporaryDirectory() as work:
         assert 'opening.' not in treatment
         assert any((e.get('text') or '').startswith('Rendered ') for e in done)
 
-print('Slotted sketch extrusion: all four outside top edges chamfer and fillet')
+        inside = project(rect, (20, 15, 6), (20, 12.5, 3), math.hypot(20, 12.5, 3),
+                         pitch=-math.pi/2, yaw=0)
+        pick_inside = start + [event(.83, 'drag', x=1000, y=700, dx=50, dy=-94, dur=.22),
+                              click(1.13, inside), tap(1.57, 'model-select-slot-rim')]
+        selected = run(tmp, f'{kind}-inside-selected', pick_inside, 1.99)
+        assert selection(selected) == '4 edges', selection(selected)
+        assert item(selected, 'model-chamfer') and item(selected, 'model-fillet')
+        done = run(tmp, f'{kind}-inside', pick_inside + [tap(2.07, f'model-{kind}')] +
+                   field(2.48, f'{kind}-{prop}', '0.6') + [dict(t=3.55, menu='file-save')], 4.25)
+        assert 'rim: { extrusion: body, drawing: "opening" }' in model.read_text(), model.read_text()
+        assert any((e.get('text') or '').startswith('Rendered ') for e in done)
+
+print('Slotted sketch extrusion: outside edges and inside slot lip chamfer and fillet')

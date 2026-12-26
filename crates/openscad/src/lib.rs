@@ -213,6 +213,7 @@ fn render_model_impl(
         let mut rectangular_bodies = BTreeSet::new();
         let mut prisms: BTreeMap<&str, model::wall::Prism> = BTreeMap::new();
         let mut perforated_rims: BTreeMap<&str, Vec<model::StraightSeam>> = BTreeMap::new();
+        let mut sketch_slots = BTreeMap::new();
         for feature in &model.features {
             if model::inputs(feature).any(|binding| solid.step_issues.contains_key(binding)) {
                 solid.step_issues.insert(
@@ -369,6 +370,18 @@ fn render_model_impl(
                         if !rims.is_empty() {
                             perforated_rims.insert(feature.binding.as_str(), rims);
                         }
+                        let openings = model::rim::slots::sketch_openings(
+                            feature,
+                            model.sketch(sketch).expect("parsed sketch"),
+                            source,
+                            outline.plane,
+                            values[0],
+                            (&paths, boundary),
+                            |fields| sketch_values(&parameters, fields, resolver, directory).ok(),
+                        );
+                        if !openings.is_empty() {
+                            sketch_slots.insert(feature.binding.as_str(), openings);
+                        }
                     }
                     profiles
                         .polygons
@@ -466,18 +479,22 @@ fn render_model_impl(
                     }
                 } else {
                     let target = model.by_binding(target).expect("parsed rim target");
-                    let candidates =
-                        model::rim::slots::instances(&model, source, target, evaluated);
+                    let candidates = model::rim::slots::instances(
+                        &model,
+                        source,
+                        target,
+                        &sketch_slots,
+                        evaluated,
+                    );
                     let amount = evaluated(&[&source[amount.clone()]]).map(|v| v[0]);
                     let mut resolved = Vec::new();
                     for reference in openings {
-                        let found = candidates.iter().find(|rib| {
-                            rib.reference.cut == reference.cut
-                                && rib.reference.index == reference.index
-                        });
+                        let found = candidates
+                            .iter()
+                            .find(|rib| rib.reference.origin == reference.origin);
                         let Some(mut found) = found.cloned() else {
                             issue = Some(
-                                "Selected opening rim no longer matches a through cutter".into(),
+                                "Selected opening rim no longer matches a through opening".into(),
                             );
                             break;
                         };
@@ -708,9 +725,13 @@ fn render_model_impl(
                         .sketch_walls
                         .insert(feature.body.id.clone(), prism.walls().collect());
                 }
-                let slots = model::rim::slots::instances(&model, source, feature, |fields| {
-                    sketch_values(&parameters, fields, resolver, directory).ok()
-                });
+                let slots = model::rim::slots::instances(
+                    &model,
+                    source,
+                    feature,
+                    &sketch_slots,
+                    |fields| sketch_values(&parameters, fields, resolver, directory).ok(),
+                );
                 if !slots.is_empty() {
                     solid.slot_rims.insert(feature.body.id.clone(), slots);
                 }
