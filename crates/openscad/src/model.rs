@@ -204,6 +204,7 @@ pub struct Model {
     pub exposed_parameters: Vec<Parameter>,
     view: Option<View>,
     last_statement_end: usize,
+    treatment_ranges: BTreeMap<String, (Range<usize>, Range<usize>)>,
 }
 
 fn at(source: &str, offset: usize, message: impl std::fmt::Display) -> String {
@@ -300,7 +301,19 @@ pub fn read(source: &str) -> Result<Model, String> {
                 format!("Duplicate name {name}"),
             ));
         }
-        let rhs = statement.slice(3..statement.len());
+        let full = statement.slice(3..statement.len());
+        let rhs = if full.word(0) == "suppress" {
+            let args = full.slice(1..full.len()).list("(", ")").map_err(error)?;
+            let [inner] = args.as_slice() else {
+                return Err(error("Expected suppress(fillet(...) or chamfer(...))"));
+            };
+            if EdgeTreatment::from_call(inner.word(0)).is_none() {
+                return Err(error("Only Chamfer and Fillet can be suppressed"));
+            }
+            *inner
+        } else {
+            full
+        };
         if matches!(rhs.word(0), "rectangle" | "sketch") && rhs.word(1) == "(" {
             let item =
                 sketch::read_sketch(name, rhs, &variables, declaration, model.sketches.len() + 1)
@@ -437,6 +450,9 @@ pub fn read(source: &str) -> Result<Model, String> {
         } else if EdgeTreatment::from_call(rhs.word(0)).is_some() && rhs.word(1) == "(" {
             edge_treatment::read(&mut model, name, rhs, &variables, declaration.clone())
                 .map_err(|message| at(source, declaration.start, message))?;
+            model
+                .treatment_ranges
+                .insert(name.to_owned(), (full.span(), rhs.span()));
         } else if rhs.word(0) == "pattern" && rhs.word(1) == "(" {
             pattern::read_pattern(&mut model, name, rhs, &variables, declaration.clone())
                 .map_err(|message| at(source, declaration.start, message))?;
@@ -588,6 +604,31 @@ impl Model {
             .collect()
     }
 
+    pub fn treatment_suppression(&self, binding: &str) -> Option<bool> {
+        self.treatment_ranges
+            .get(binding)
+            .map(|(full, inner)| full != inner)
+    }
+
+    pub fn treatment_toggle(&self, source: &str, binding: &str) -> Option<(Range<usize>, String)> {
+        let (full, inner) = self.treatment_ranges.get(binding)?;
+        let replacement = if full == inner {
+            format!("suppress({})", &source[inner.clone()])
+        } else {
+            source[inner.clone()].to_owned()
+        };
+        Some((full.clone(), replacement))
+    }
+
+    pub fn removable_treatment(&self, binding: &str) -> Option<Range<usize>> {
+        (self.treatment_ranges.contains_key(binding) && !self.is_referenced(binding)).then(|| {
+            self.by_binding(binding)
+                .expect("parsed treatment")
+                .declaration
+                .clone()
+        })
+    }
+
     pub fn sketch(&self, id: &str) -> Option<&Sketch> {
         self.sketches.iter().find(|sketch| sketch.item.id == id)
     }
@@ -673,6 +714,9 @@ impl Model {
         }
         for feature in &self.features {
             let code = match &feature.geometry {
+                Geometry::EdgeTreatment { target, .. } | Geometry::SeamTreatment { target, .. } |
+                Geometry::RimTreatment { target, .. } if self.treatment_suppression(&feature.binding) == Some(true) =>
+                    format!("scadence_body_{target}();"),
                 Geometry::Extrude {
                     sketch,
                     distance,

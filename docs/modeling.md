@@ -260,6 +260,21 @@ Touching faces alone don't count, and multiple overlaps leave the resize
 separate. Sketch-region Extrude still uses a positive distance and creates
 a new body.
 
+## Recover a failed History step
+
+A red dot on **History** signals a model error. Open it to see which step
+failed and which steps it blocked. If the body had already rendered, its
+last good geometry remains visible, marked **stale** and unavailable for
+new face or edge picks. Use **Retry Preview** to render again without saving
+or editing the file; the warning clears when the model renders successfully.
+
+For a failed **Chamfer** or **Fillet**, open the row and choose **Suppress**
+to pass through its input and keep the step for later. **Resume** tries the
+original treatment again. **Remove Step** deletes a treatment only when
+no later operation directly references its result. Both changes are undoable.
+If a saved edge no longer exists, fix the upstream geometry or, after removing
+the failed terminal treatment, reselect the intended edges and apply it again.
+
 ## Source format and item settings
 
 `view({ items: { body_1: { name: "Plate", visible: false } } });` stores names

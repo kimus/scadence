@@ -37,6 +37,41 @@ fn render(source: &str) -> crate::Rendered {
 }
 
 #[test]
+fn suppressed_treatment_preserves_its_binding_and_terminal_removal_is_safe() {
+    let source = format!(
+        "{}const eased=chamfer(block, {{ edges: [block.edge(\"top\", \"right\")], distance: 2 }});",
+        BASE.replace("width = 30", "width = 1")
+    );
+    let failed = render(&source);
+    assert!(failed.step_issues.contains_key("eased"));
+    assert!(failed.failed_bodies.contains("block") && failed.bodies.is_empty());
+    let model = read(&source).unwrap();
+    assert!(model.removable_treatment("eased").is_some());
+    let (span, replacement) = model.treatment_toggle(&source, "eased").unwrap();
+    let mut suppressed = source.clone();
+    suppressed.replace_range(span, &replacement);
+    let recovered = render(&suppressed);
+    assert!(recovered.step_issues.is_empty());
+    assert_eq!(recovered.bodies[0].0, "block");
+    assert!((volume(&recovered.bodies[0].1) - 200.).abs() < 1e-6);
+    let model = read(&suppressed).unwrap();
+    let (span, replacement) = model.treatment_toggle(&suppressed, "eased").unwrap();
+    let mut resumed = suppressed.clone();
+    resumed.replace_range(span, &replacement);
+    assert_eq!(resumed, source);
+    let dependent = format!(
+        "{suppressed}\nconst cutter = box({{ at: [-5,6,8], size: [0.5,2,2] }});\nconst cut = subtract(eased,cutter);"
+    );
+    assert!(
+        read(&dependent)
+            .unwrap()
+            .removable_treatment("eased")
+            .is_none()
+    );
+    assert!(render(&dependent).step_issues.is_empty());
+}
+
+#[test]
 fn twelve_edge_orientations_have_equal_measured_setback() {
     let mut count = 0;
     for (i, a) in BoxFace::ALL.into_iter().enumerate() {

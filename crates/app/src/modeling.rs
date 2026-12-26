@@ -1552,6 +1552,14 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
     let theme = tok::theme(true);
     let id = tab.id;
     let mut list = col().w_full().gap(7.0);
+    if tab.preview.has_history_error() {
+        list = list.child(
+            Button::new("Retry Preview")
+                .on_press(|state: &mut State, tx: &mut Tx| state.render.request(&state.tabs, tx))
+                .build(kit)
+                .key("history-retry-preview"),
+        );
+    }
     if let Ok(model) = model::read(&tab.document.edit.text) {
         let mut steps = Vec::new();
         for (i, sketch) in model.sketches.iter().enumerate() {
@@ -1568,6 +1576,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!("Sketch · {}", sketch.item.name),
+                tab.preview.step_issues.contains_key(binding),
                 kit,
             ));
             if open {
@@ -1620,22 +1629,19 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 let name = model
                     .by_binding(target)
                     .map_or(target.as_str(), |f| f.body.name.as_str());
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || results.clone().any(|f| {
                         tab.preview
                             .message
                             .contains(&format!("Split [{}]", f.binding))
-                    }) {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                    });
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-split-{binding}"),
                     open,
-                    &format!("{warning}Split · {name}"),
+                    &format!("Split · {name}"),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1685,7 +1691,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     }
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1701,22 +1707,18 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 if *removed {
                     continue;
                 }
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || tab
                         .preview
                         .message
-                        .contains(&format!("{} [{binding}]", op.label()))
-                {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                        .contains(&format!("{} [{binding}]", op.label()));
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-{}-{binding}", op.call()),
                     open,
-                    &format!("{warning}{} · {}", op.label(), feature.body.name),
+                    &format!("{} · {}", op.label(), feature.body.name),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1753,7 +1755,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                         );
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1772,11 +1774,16 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!(
-                    "{}{} · {}",
-                    if issue.is_some() { "⚠ " } else { "" },
+                    "{} · {}{}",
                     feature.operation(),
-                    feature.body.name
+                    feature.body.name,
+                    if model.treatment_suppression(binding) == Some(true) {
+                        " (suppressed)"
+                    } else {
+                        ""
+                    }
                 ),
+                issue.is_some(),
                 kit,
             ));
             if open {
@@ -1950,10 +1957,21 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     } => "Rounded body",
                     _ => "New Body",
                 };
+                let suppression = model.treatment_suppression(binding);
+                let result = if suppression == Some(true) {
+                    "Unchanged input body"
+                } else {
+                    result
+                };
                 step = step.child(result_panel(kit, feature, result));
+                if let Some(suppressed) = suppression {
+                    step = step.child(treatment_history_actions(
+                        tab, kit, &model, binding, suppressed,
+                    ));
+                }
             }
             if let Some(issue) = issue {
-                step = step.child(issue_label(issue));
+                step = step.child(issue_label(kit, issue));
                 if !issue.blocked
                     && let model::Geometry::Extrude {
                         sketch,
@@ -2075,10 +2093,74 @@ fn drawer(kit: &Kit, key: &str, title: &str, width: f32, close: El, content: El)
     kit.elevate(pane, &kit.elevation.floating)
 }
 
-fn issue_label(issue: &scadence_openscad::StepIssue) -> El {
+fn issue_label(kit: &Kit, issue: &scadence_openscad::StepIssue) -> El {
     text(&issue.message)
         .font(type_::BODY)
-        .color(tok::theme(true).text_secondary)
+        .color(kit.c.danger.fg)
+        .wrap()
+}
+
+fn treatment_history_actions(
+    tab: &Tab,
+    kit: &Kit,
+    model: &model::Model,
+    binding: &str,
+    suppressed: bool,
+) -> El {
+    let tab_id = tab.id;
+    let edit_button = |label, key, remove| {
+        let binding = binding.to_owned();
+        Button::new(label)
+            .on_press(move |state: &mut State, tx: &mut Tx| {
+                let Some(tab) = state.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                let change = model::read(&tab.document.edit.text)
+                    .ok()
+                    .and_then(|current| {
+                        if remove {
+                            current
+                                .removable_treatment(&binding)
+                                .map(|range| (range, String::new()))
+                        } else {
+                            current.treatment_toggle(&tab.document.edit.text, &binding)
+                        }
+                    });
+                if let Some((range, replacement)) = change {
+                    cancel_tools(tab);
+                    let edit = &mut tab.document.edit;
+                    edit.set_selection(range.start, range.end);
+                    edit.insert_user(&replacement);
+                    if remove {
+                        tab.model_ui.open_history = None;
+                    }
+                    tab.model_ui.error = None;
+                    files::sync_title(state, tx);
+                }
+            })
+            .build(kit)
+            .key(key)
+    };
+    let mut actions = col()
+        .gap(4.)
+        .key("history-treatment-actions")
+        .child(edit_button(
+            if suppressed { "Resume" } else { "Suppress" },
+            "history-suppress-step",
+            false,
+        ));
+    if model.removable_treatment(binding).is_some() {
+        actions = actions.child(edit_button("Remove Step", "history-remove-step", true));
+    } else {
+        actions = actions.child(
+            text("Later steps use this result. Suppress it instead.")
+                .font(type_::BODY)
+                .color(kit.c.text_muted)
+                .wrap()
+                .key("history-remove-in-use"),
+        );
+    }
+    actions
 }
 
 fn step_header(
@@ -2087,10 +2169,12 @@ fn step_header(
     key: &str,
     open: bool,
     name: &str,
+    warning: bool,
     kit: &Kit,
 ) -> El {
+    let icon_key = format!("{key}-error");
     let binding = binding.to_owned();
-    Button::new(name)
+    let button = Button::new(name)
         .expanded(open)
         .on_press(move |state: &mut State| {
             if let Some(tab) = state.tabs.get_mut(id) {
@@ -2103,7 +2187,17 @@ fn step_header(
         .build(kit)
         .justify_start()
         .w_full()
-        .key(key)
+        .key(key);
+    if warning {
+        row()
+            .w_full()
+            .items_center()
+            .gap(5.)
+            .child(text("⚠").color(kit.c.danger.fg).key(icon_key))
+            .child(button)
+    } else {
+        button
+    }
 }
 
 fn property(tab: &Tab, kit: &Kit, model: &model::Model, field: Field, label: &'static str) -> El {

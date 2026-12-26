@@ -22,6 +22,7 @@ pub struct Rendered {
     pub diagnostics: String,
     pub outline: Vec<SketchOutline>,
     pub step_issues: BTreeMap<String, StepIssue>,
+    pub failed_bodies: BTreeSet<String>,
     pub bodies: Vec<(String, Mesh)>,
     pub overlaps: Vec<Overlap>,
     pub sketch_walls: BTreeMap<String, Vec<model::SketchWall>>,
@@ -140,6 +141,7 @@ fn render_model_impl(
             straight_seams: BTreeMap::new(),
             treatment_views: Vec::new(),
             step_issues: BTreeMap::new(),
+            failed_bodies: BTreeSet::new(),
         };
         let parameters = model.parameter_source(source);
         let mut rectangular_sketches = BTreeMap::new();
@@ -468,6 +470,7 @@ fn render_model_impl(
                 edges,
                 amount,
             } = &feature.geometry
+                && model.treatment_suppression(&feature.binding) != Some(true)
             {
                 let [x, y, z] = model::edge_treatment::size(&model, source, target);
                 let fields = [x.as_str(), y.as_str(), z.as_str(), &source[amount.clone()]];
@@ -500,6 +503,7 @@ fn render_model_impl(
                 kind,
                 openings,
             } = &feature.geometry
+                && model.treatment_suppression(&feature.binding) != Some(true)
             {
                 let evaluated =
                     |fields: &[&str]| sketch_values(&parameters, fields, resolver, directory).ok();
@@ -591,6 +595,7 @@ fn render_model_impl(
                 references,
                 amount,
             } = &feature.geometry
+                && model.treatment_suppression(&feature.binding) != Some(true)
             {
                 let mut selected = Vec::new();
                 for reference in references {
@@ -826,6 +831,12 @@ fn render_model_impl(
                 })
             })
             .collect();
+        solid.failed_bodies.extend(
+            model
+                .bodies()
+                .filter(|f| solid.step_issues.contains_key(&f.binding))
+                .map(|f| f.body.id.clone()),
+        );
         Ok(solid)
     })
 }
@@ -1053,6 +1064,7 @@ fn render(
         diagnostics,
         outline: Vec::new(),
         step_issues: BTreeMap::new(),
+        failed_bodies: BTreeSet::new(),
         bodies: Vec::new(),
         overlaps: Vec::new(),
         sketch_walls: BTreeMap::new(),

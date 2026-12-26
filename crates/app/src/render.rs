@@ -96,6 +96,7 @@ pub struct PreviewResult {
     pub latest: Option<(RenderRevision, Arc<Mesh>)>,
     pub message: String,
     pub failed: bool,
+    pub stale_bodies: bool,
     pub dependencies: BTreeSet<PathBuf>,
     pub outline: Vec<scadence_openscad::SketchOutline>,
     pub step_issues: std::collections::BTreeMap<String, scadence_openscad::StepIssue>,
@@ -323,6 +324,10 @@ impl Render {
 }
 
 impl PreviewResult {
+    pub fn has_history_error(&self) -> bool {
+        self.failed || !self.step_issues.is_empty()
+    }
+
     fn finish(&mut self, revision: RenderRevision, result: Result<Rendered, String>) {
         self.failed = result.is_err();
         self.message = match result {
@@ -335,6 +340,7 @@ impl PreviewResult {
                 sketch_walls,
                 slot_rims,
                 straight_seams,
+                failed_bodies,
                 ..
             }) => {
                 self.outline = outline;
@@ -343,12 +349,25 @@ impl PreviewResult {
                 self.straight_seams = straight_seams;
                 self.sketch_revision = Some(revision);
                 self.step_issues = step_issues;
+                let previous = std::mem::take(&mut self.bodies);
                 self.bodies = bodies
                     .into_iter()
                     .map(|(id, mesh)| (id, Arc::new(mesh)))
                     .collect();
+                self.stale_bodies = false;
+                for (id, mesh) in previous {
+                    if failed_bodies.contains(&id)
+                        && !self.bodies.iter().any(|(fresh, _)| fresh == &id)
+                    {
+                        // This is display-only, with no selection geometry in the new render.
+                        self.bodies.push((id, mesh));
+                        self.stale_bodies = true;
+                    }
+                }
                 let count = mesh.triangle_count();
-                self.latest = (count != 0).then(|| (revision, Arc::new(mesh)));
+                if count != 0 || !self.stale_bodies {
+                    self.latest = (count != 0).then(|| (revision, Arc::new(mesh)));
+                }
                 let mut message = if count == 0 {
                     "No geometry to preview".to_owned()
                 } else {
@@ -366,5 +385,34 @@ impl PreviewResult {
             }
             Err(error) => format!("Render failed: {error}"),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_last_good_body_during_a_step_failure_and_clears_it_on_success() {
+        let source = include_str!("../../../examples/chamfer-box.scadence");
+        let invalid = source.replace("width = 30", "width = 1");
+        let mut preview = PreviewResult::default();
+        preview.finish(
+            (1, (0, 0), 0, 0),
+            scadence_openscad::render_model(source, None).result,
+        );
+        let old = preview.bodies[0].1.clone();
+        preview.finish(
+            (1, (0, 1), 0, 0),
+            scadence_openscad::render_model(&invalid, None).result,
+        );
+        assert!(preview.stale_bodies && preview.has_history_error());
+        assert!(Arc::ptr_eq(&preview.bodies[0].1, &old));
+        preview.finish(
+            (1, (0, 1), 0, 0),
+            scadence_openscad::render_model(source, None).result,
+        );
+        assert!(!preview.stale_bodies && !preview.has_history_error());
+        assert!(!Arc::ptr_eq(&preview.bodies[0].1, &old));
     }
 }
