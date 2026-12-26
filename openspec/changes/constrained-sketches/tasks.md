@@ -1,7 +1,7 @@
 ## 1. Solver compatibility gate
 
-- [ ] 1.1 Model the bracket, contradictory offsets, one redundant relation, and one tangent arc as small solver fixtures. Compare candidate in-process solver behavior, diagnostics, repeatability, and interactive latency on Apple silicon; review licensing and packaging.
-- [ ] 1.2 Record the solver decision and supported operand pairs. Stop for scope review if the acceptance cases or redistribution requirements cannot be met.
+- [x] 1.1 Model the bracket, contradictory offsets, one redundant relation, and one tangent arc as small solver fixtures. Compare candidate in-process solver behavior, diagnostics, repeatability, and interactive latency on Apple silicon; review licensing and packaging.
+- [x] 1.2 Record the solver decision and supported operand pairs. Stop for scope review if the acceptance cases or redistribution requirements cannot be met.
 
 ## 2. Source and geometry
 
