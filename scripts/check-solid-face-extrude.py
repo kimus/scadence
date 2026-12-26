@@ -96,7 +96,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert absent(cancelled, "model-extrude-distance") and absent(cancelled, "model-item-body")
     assert model.read_text() == source
 
-    added = run(tmp, "add", draft_steps + enter_value(1.6, "4") + [menu(2.45, "file-save")], 2.95)
+    added = run(tmp, "add", draft_steps + enter_value(1.6, "4")
+                + [tap(2.45, "history-body-body_1"), menu(2.73, "file-save")], 3.22)
     added_source = model.read_text()
     assert 'const body_1 = extrude(plate.face("right"), { distance: 4 });' in added_source
     assert added_source.index("const body_1") < added_source.index("view(")
