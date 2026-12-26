@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Treat four outside top edges without touching the extruded slot opening."""
+
+import math
+from pathlib import Path
+import tempfile
+
+from edge_checks import click, event, field, item, project, run, selection, tap
+
+SOURCE = '''// scadence-model:1
+const sketch = sketch({ drawings: {
+    plate: rectangle({ at: [0,0], size: [40,25] }),
+    opening: slot({ at: [20,12], width: 6, length: 18, angle: 0 }),
+} });
+const body = extrude(sketch.face({ paths: [
+    [["plate.bottom","plate.bottom@0","plate.bottom@1"],
+     ["plate.right","plate.bottom@1","plate.right@1"],
+     ["plate.top","plate.right@1","plate.top@1"],
+     ["plate.left","plate.top@1","plate.bottom@0"]],
+    [["opening.end","opening.end@0","opening.end@1"],
+     ["opening.upper","opening.end@1","opening.start@0"],
+     ["opening.start","opening.start@0","opening.lower@0"],
+     ["opening.lower","opening.lower@0","opening.end@0"]],
+] }), { distance: 6 });
+'''
+
+with tempfile.TemporaryDirectory() as work:
+    tmp = Path(work)
+    model = tmp / 'slotted.scadence'
+    model.write_text(SOURCE)
+    start = [dict(t=.15, menu='file-open'), event(.35, 'file-dialog', path=str(model))]
+    view = run(tmp, 'open', start, 1.15)
+    assert any((e.get('text') or '').startswith('Rendered ') for e in view)
+    rect = item(view, 'preview-surface')['rect']
+    points = [project(rect, (x, y, 6), (20, 12.5, 3), math.hypot(20, 12.5, 3),
+                      pitch=-math.pi/2, yaw=0)
+              for x, y in [(20, 0), (40, 12.5), (20, 25), (0, 12.5)]]
+    picked = start + [event(.83, 'drag', x=1000, y=700, dx=50, dy=-94, dur=.22),
+                      click(1.13, points[0]), dict(t=1.36, hold='shift')]
+    picked += [click(1.53 + i*.27, p) for i, p in enumerate(points[1:])]
+    picked += [dict(t=2.21, hold='')]
+    tools = run(tmp, 'outside-edges', picked, 2.45)
+    assert selection(tools) == '4 edges', selection(tools)
+    assert item(tools, 'model-chamfer') and item(tools, 'model-fillet')
+    for kind, prop in [('chamfer', 'distance'), ('fillet', 'radius')]:
+        model.write_text(SOURCE)
+        done = run(tmp, kind, picked + [tap(2.42, f'model-{kind}')] +
+                   field(2.85, f'{kind}-{prop}', '1') + [dict(t=3.96, menu='file-save')], 4.65)
+        treatment = model.read_text().split(f'{kind}(body,', 1)[1]
+        assert all(f'plate.{side}' in treatment for side in ['bottom', 'right', 'top', 'left'])
+        assert 'opening.' not in treatment
+        assert any((e.get('text') or '').startswith('Rendered ') for e in done)
+
+print('Slotted sketch extrusion: all four outside top edges chamfer and fillet')

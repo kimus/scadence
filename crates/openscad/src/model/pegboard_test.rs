@@ -297,6 +297,56 @@ const lip = chamfer(pocket, { rim: { cut: pocket, index: [0,0], end: "start" }, 
 }
 
 #[test]
+fn bevel_and_fillet_the_four_top_seams_of_a_slotted_sketch_extrusion() {
+    let sketch = r#"// scadence-model:1
+const slot_y = 12;
+const outline = sketch({ drawings: {
+    plate: rectangle({ at: [0,0], size: [40,25] }),
+    opening: slot({ at: [20,slot_y], width: 6, length: 18, angle: 0 }),
+} });
+"#;
+    let preview = crate::render_model(sketch, None).result.unwrap();
+    let topo = preview.outline[0].topology.as_ref().unwrap();
+    let region = topo.face_at([4., 4.]).unwrap();
+    let paths = topo.boundary(&[region].into()).unwrap();
+    let profile = super::face::selection_source("outline", &paths);
+    let source = format!("{sketch}const body = extrude({profile}, {{ distance: 6 }});\n");
+    let blank = crate::render_model(&source, None).result.unwrap();
+    assert!(!blank.sketch_walls.contains_key("body"));
+    let seams = blank.straight_seams["body"].iter().filter(|seam| {
+        matches!(&seam.reference, super::SeamRef::Sketch { cap: super::BoxFace::Top, wall } if wall[0].starts_with("plate."))
+    }).map(|seam| seam.reference.source()).collect::<Vec<_>>();
+    assert_eq!(seams.len(), 4);
+    for (tool, field) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment = format!(
+            "const finished = {tool}(body, {{ seams: [{}], {field}: 1.25 }});\n",
+            seams.join(",")
+        );
+        let code = format!("{source}{treatment}");
+        let out = crate::render_model(&code, None).result.unwrap();
+        assert!(
+            out.step_issues.is_empty() && out.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            out.step_issues
+        );
+        let mesh = &out.bodies[0].1;
+        for p in [[20., 0.4], [39.6, 12.], [20., 24.6], [0.4, 12.]] {
+            assert!(!cap_hits(mesh, p, 6.) && cap_hits(mesh, p, 0.));
+        }
+        assert_eq!(face_loops(mesh, 6.), 2);
+        assert!(!cap_hits(mesh, [20., 12.], 0.) && !cap_hits(mesh, [20., 12.], 6.));
+        let near_opening = crate::render_model(&code.replace("slot_y = 12", "slot_y = 4"), None)
+            .result
+            .unwrap();
+        assert!(
+            near_opening.step_issues["finished"]
+                .message
+                .contains("available setback")
+        );
+    }
+}
+
+#[test]
 fn diagonal_cap_wall_seam_survives_subtract_and_follows_sketch_resize() {
     let drawing = r#"// scadence-model:1
 const length = 24;

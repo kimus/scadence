@@ -222,6 +222,57 @@ impl Prism {
         (axis, bottom, bottom + normal[axis] * self.height)
     }
 
+    /// The outside rim of a single convex perimeter is still treatable when
+    /// the cap has through-openings. Do not register this as a movable wall
+    /// prism: that path would rebuild just the outer loop and fill the holes.
+    pub(crate) fn perforated_rim_seams(
+        plane: SketchPlane,
+        height: f64,
+        paths: &[Vec<face::Point>],
+        boundary: &face::Boundary,
+        topology: &face::Topology,
+    ) -> Vec<StraightSeam> {
+        if paths.len() < 2 || !face::one_connected_profile(paths) {
+            return vec![];
+        }
+        let Some((index, outer)) = paths.iter().enumerate().find(|(i, outer)| {
+            paths
+                .iter()
+                .enumerate()
+                .all(|(j, path)| *i == j || face::contains(outer, path[0]))
+        }) else {
+            return vec![];
+        };
+        let walls = &boundary[index];
+        if !topology.straight_boundary(walls) {
+            return vec![];
+        }
+        let Some(prism) = Self::new(plane, height, outer, walls) else {
+            return vec![];
+        };
+        prism
+            .seam_candidates()
+            .filter_map(|mut seam| {
+                // Limit the cut before it reaches any hole; the projected distance
+                // to a polygonal opening has its minimum at a boundary vertex.
+                let inward = seam.inward[0];
+                for point in paths
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != index)
+                    .flat_map(|(_, path)| path)
+                {
+                    let p = plane.world(*point);
+                    let clearance = (0..3)
+                        .map(|i| (p[i] - seam.ends[0][i]) * inward[i])
+                        .sum::<f64>();
+                    seam.limit = seam.limit.min(clearance);
+                }
+                (seam.limit > EPS).then_some(seam)
+            })
+            .collect()
+    }
+
     pub(crate) fn seam_candidates(&self) -> impl Iterator<Item = StraightSeam> + '_ {
         self.walls().enumerate().flat_map(|(i, wall)| {
             let origin = self.vertices[i];

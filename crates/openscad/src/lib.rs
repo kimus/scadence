@@ -212,6 +212,7 @@ fn render_model_impl(
         let mut disconnected = BTreeSet::new();
         let mut rectangular_bodies = BTreeSet::new();
         let mut prisms: BTreeMap<&str, model::wall::Prism> = BTreeMap::new();
+        let mut perforated_rims: BTreeMap<&str, Vec<model::StraightSeam>> = BTreeMap::new();
         for feature in &model.features {
             if model::inputs(feature).any(|binding| solid.step_issues.contains_key(binding)) {
                 solid.step_issues.insert(
@@ -348,6 +349,26 @@ fn render_model_impl(
                             model::wall::Prism::new(outline.plane, values[0], path, spans)
                     {
                         prisms.insert(feature.binding.as_str(), prism);
+                    }
+                    if paths.len() > 1
+                        && let Some(topology) = &outline.topology
+                        && let Ok(values) = sketch_values(
+                            &parameters,
+                            &[&source[distance.clone()]],
+                            resolver,
+                            directory,
+                        )
+                    {
+                        let rims = model::wall::Prism::perforated_rim_seams(
+                            outline.plane,
+                            values[0],
+                            &paths,
+                            boundary,
+                            topology,
+                        );
+                        if !rims.is_empty() {
+                            perforated_rims.insert(feature.binding.as_str(), rims);
+                        }
                     }
                     profiles
                         .polygons
@@ -596,10 +617,14 @@ fn render_model_impl(
                 return Err(format!("{} [{}]: {reason}.", op.label(), feature.binding));
             }
             if model.is_current(feature) || seam_target {
-                let prism = model::straight_seam::sketch_ancestor(&model, feature)
-                    .and_then(|ancestor| prisms.get(ancestor.binding.as_str()));
+                let ancestor = model::straight_seam::sketch_ancestor(&model, feature);
+                let prism = ancestor.and_then(|ancestor| prisms.get(ancestor.binding.as_str()));
                 let mut candidates = if let Some(prism) = prism {
                     prism.seam_candidates().collect()
+                } else if let Some(rims) =
+                    ancestor.and_then(|ancestor| perforated_rims.get(ancestor.binding.as_str()))
+                {
+                    rims.clone()
                 } else if let Some(frame) = model::straight_seam::frame(&model, source, feature)
                     && let Ok(values) = sketch_values(
                         &parameters,
