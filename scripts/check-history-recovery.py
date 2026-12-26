@@ -32,6 +32,14 @@ with tempfile.TemporaryDirectory() as work:
     assert text(broken, 'Last good preview (stale)')
     assert item(broken, 'history-suppress-step') and item(broken, 'history-remove-step')
 
+    # Correcting the source must replace the stale preview automatically;
+    # neither Save nor Retry is needed after a valid edit.
+    repaired = run(tmp, 'repair-without-saving', failure + [key(3.57, 'z', cmd=True)], 4.68)
+    assert absent(repaired, 'history-body-eased-error')
+    assert item(repaired, 'model-history-toggle')['label'] == 'History'
+    assert text(repaired, 'Rendered ') and not text(repaired, 'Last good preview (stale)')
+    assert board.read_text() == source
+
     save = [dict(t=4.46, menu='file-save')]
     suppressed = run(tmp, 'suppress', failure + [tap(3.60, 'history-suppress-step')] + save, 5.12)
     assert absent(suppressed, 'history-body-eased-error')
