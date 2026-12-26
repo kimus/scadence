@@ -64,6 +64,17 @@ with tempfile.TemporaryDirectory() as work:
         assert 'rim: { extrusion: body, drawing: "opening" }' in finished, finished
         assert any((e.get('text') or '').startswith('Rendered ') for e in done)
 
+        corner = project(rect, (40, 0, 2), (20, 12.5, 3), math.hypot(20, 12.5, 3))
+        corner_pick = start + [click(1.40, corner)]
+        chosen = run(tmp, f'{kind}-corner-selected', corner_pick, 1.77)
+        assert selection(chosen) == '1 edge', selection(chosen)
+        assert item(chosen, 'model-chamfer') and item(chosen, 'model-fillet')
+        rounded = run(tmp, f'{kind}-corner', corner_pick + [tap(1.81, f'model-{kind}')] +
+                      field(2.24, f'{kind}-{prop}', '0.75') + [dict(t=3.25, menu='file-save')], 3.95)
+        assert 'seam: ["corner", ["plate.bottom"' in model.read_text(), model.read_text()
+        assert any((e.get('text') or '').startswith('Rendered ') for e in rounded)
+        model.write_text(finished)
+
         cap = project(rect, (7, 5, 6), (20, 12.5, 3), math.hypot(20, 12.5, 3),
                       pitch=-math.pi/2, yaw=0)
         pull = start + [event(.83, 'drag', x=1000, y=700, dx=50, dy=-94, dur=.22),
@@ -79,4 +90,4 @@ with tempfile.TemporaryDirectory() as work:
         assert f'extrude({binding}.face("top"), {{ distance: 3 }})' in saved, saved
         assert finished.strip() in saved and any((e.get('text') or '').startswith('Rendered ') for e in pulled)
 
-print('Slotted sketch extrusion: outside rim, inside lip, and finished-cap pull')
+print('Slotted sketch extrusion: outside rim, inside lip, vertical corner, and finished-cap pull')

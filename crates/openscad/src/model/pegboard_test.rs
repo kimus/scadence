@@ -349,6 +349,33 @@ const outline = sketch({ drawings: {
         let mesh = &inner.bodies[0].1;
         assert!(!cap_hits(mesh, [20., 15.3], 6.) && cap_hits(mesh, [20., 15.3], 0.));
         assert_eq!(face_loops(mesh, 6.), 2);
+        let edge = inner.straight_seams["body"].iter().find(|seam| {
+            matches!(&seam.reference, super::SeamRef::SketchCorner { walls } if walls[0][0]=="plate.bottom" && walls[1][0]=="plate.right")
+        }).unwrap();
+        assert!((edge.ends[0][2]).abs() < 1e-5 && edge.ends[1][2] < 6.);
+        let corner = format!(
+            "{both}const soften = {tool}(eased, {{ seam: {}, {field}: 0.75 }});\n",
+            edge.reference.source()
+        );
+        let rounded_corner = crate::render_model(&corner, None).result.unwrap();
+        assert!(
+            rounded_corner.step_issues.is_empty() && rounded_corner.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            rounded_corner.step_issues
+        );
+        let mesh = &rounded_corner.bodies[0].1;
+        assert!(!cap_hits(mesh, [39.9, 0.1], 0.) && cap_hits(mesh, [39., 1.], 0.));
+        assert_eq!(face_loops(mesh, 6.), 2);
+        let interrupted = format!(
+            "{both}const notch = box({{ at: [39,-1,2], size:[2,2,1] }});\nconst cut = subtract(eased, notch);\nconst soften = {tool}(cut, {{ seam: {}, {field}: 0.75 }});",
+            edge.reference.source()
+        );
+        let broken = crate::render_model(&interrupted, None).result.unwrap();
+        assert!(
+            broken.step_issues["soften"]
+                .message
+                .contains("no longer matches")
+        );
         let extended =
             format!("{both}const raised = extrude(eased.face(\"top\"), {{ distance: 3 }});\n");
         let raised = crate::render_model(&extended, None).result.unwrap();

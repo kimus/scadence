@@ -398,7 +398,7 @@ fn render_model_impl(
                             directory,
                         )
                     {
-                        let rims = model::wall::Prism::perforated_rim_seams(
+                        let rims = model::wall::Prism::perforated_seams(
                             outline.plane,
                             values[0],
                             &paths,
@@ -675,7 +675,10 @@ fn render_model_impl(
                 let ancestor = model::straight_seam::sketch_ancestor(&model, feature);
                 let prism = ancestor.and_then(|ancestor| prisms.get(ancestor.binding.as_str()));
                 let mut candidates = if let Some(prism) = prism {
-                    prism.seam_candidates().collect()
+                    prism
+                        .seam_candidates()
+                        .chain(prism.corner_seams())
+                        .collect()
                 } else if let Some(rims) =
                     ancestor.and_then(|ancestor| perforated_rims.get(ancestor.binding.as_str()))
                 {
@@ -700,7 +703,7 @@ fn render_model_impl(
                     prism,
                     |fields| sketch_values(&parameters, fields, resolver, directory).ok(),
                 ));
-                candidates.retain(|seam| seam.survives(&result.mesh));
+                candidates.retain_mut(|seam| seam.resolve_on_mesh(&result.mesh));
                 if model.is_current(feature) && !candidates.is_empty() {
                     solid
                         .straight_seams

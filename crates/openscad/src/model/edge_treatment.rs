@@ -305,6 +305,21 @@ pub(super) fn read(
 fn read_seam(model: &Model, feature: &Feature, seam: Tokens<'_>) -> Result<SeamRef, String> {
     let form = "A seam needs two supported face references";
     let sides = seam.list("[", "]")?;
+    if let [tag, first, second] = sides.as_slice()
+        && tag.text() == "\"corner\""
+    {
+        if straight_seam::sketch_ancestor(model, feature).is_none() {
+            return Err(form.into());
+        }
+        let wall =
+            |value: &Tokens<'_>| serde_json::from_str::<WallRef>(value.text()).map_err(|_| form);
+        let mut walls = [wall(first)?, wall(second)?];
+        walls.sort();
+        if walls[0] == walls[1] {
+            return Err("A corner needs two distinct sketch walls".into());
+        }
+        return Ok(SeamRef::SketchCorner { walls });
+    }
     let [cap, wall] = sides.as_slice() else {
         return Err(form.into());
     };

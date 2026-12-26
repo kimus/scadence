@@ -212,6 +212,35 @@ impl Prism {
         })
     }
 
+    pub(crate) fn corner_seams(&self) -> impl Iterator<Item = StraightSeam> + '_ {
+        let n = self.vertices.len();
+        let [u, v, normal] = self.plane.orientation.axes();
+        (0..n).filter_map(move |i| {
+            let prev = (i + n - 1) % n;
+            let next = (i + 1) % n;
+            let a = self.outward(prev);
+            let b = self.outward(i);
+            if (a[0] * b[0] + a[1] * b[1]).abs() > EPS {
+                return None;
+            }
+            let point = self.vertices[i];
+            let bottom = self.plane.world(point);
+            let top = std::array::from_fn(|j| bottom[j] + self.height * normal[j]);
+            let ends = [bottom, top];
+            let mut walls = [self.walls[prev].clone(), self.walls[i].clone()];
+            walls.sort();
+            let [ax, ay] = sub(self.vertices[prev], point);
+            let [bx, by] = sub(self.vertices[next], point);
+            Some(StraightSeam {
+                reference: SeamRef::SketchCorner { walls },
+                ends,
+                cut_ends: Some(ends),
+                inward: [a, b].map(|[x, y]| std::array::from_fn(|j| -x * u[j] - y * v[j])),
+                limit: ax.hypot(ay).min(bx.hypot(by)) * 0.5,
+            })
+        })
+    }
+
     pub(crate) fn cap_positions(&self) -> (usize, f64, f64) {
         let normal = self.plane.normal();
         let axis = self.plane.orientation.axes()[2]
@@ -222,10 +251,10 @@ impl Prism {
         (axis, bottom, bottom + normal[axis] * self.height)
     }
 
-    /// The outside rim of a single convex perimeter is still treatable when
-    /// the cap has through-openings. Do not register this as a movable wall
-    /// prism: that path would rebuild just the outer loop and fill the holes.
-    pub(crate) fn perforated_rim_seams(
+    /// Outside seams of a single convex perimeter with through-openings.
+    /// Do not register a movable wall prism here: wall movement would
+    /// rebuild just the outer loop and fill the holes.
+    pub(crate) fn perforated_seams(
         plane: SketchPlane,
         height: f64,
         paths: &[Vec<face::Point>],
@@ -252,6 +281,7 @@ impl Prism {
         };
         prism
             .seam_candidates()
+            .chain(prism.corner_seams())
             .filter_map(|mut seam| {
                 // Limit the cut before it reaches any hole; the projected distance
                 // to a polygonal opening has its minimum at a boundary vertex.
@@ -263,10 +293,19 @@ impl Prism {
                     .flat_map(|(_, path)| path)
                 {
                     let p = plane.world(*point);
-                    let clearance = (0..3)
-                        .map(|i| (p[i] - seam.ends[0][i]) * inward[i])
-                        .sum::<f64>();
-                    seam.limit = seam.limit.min(clearance);
+                    let clearance = |inward: [f64; 3]| {
+                        (0..3)
+                            .map(|i| (p[i] - seam.ends[0][i]) * inward[i])
+                            .sum::<f64>()
+                    };
+                    if seam.cut_ends.is_some() {
+                        // Conservatively keep the cut clear of the hole from either wall.
+                        seam.limit = seam
+                            .limit
+                            .min(clearance(inward).min(clearance(seam.inward[1])));
+                    } else {
+                        seam.limit = seam.limit.min(clearance(inward));
+                    }
                 }
                 (seam.limit > EPS).then_some(seam)
             })
@@ -294,6 +333,7 @@ impl Prism {
                         wall: wall.reference.clone(),
                     },
                     ends,
+                    cut_ends: None,
                     limit,
                     inward: [
                         wall.normal.map(|n| -n),

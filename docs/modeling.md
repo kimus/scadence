@@ -213,8 +213,10 @@ top seams of a rounded blank are an exception: select just one to use
 planes and reports a broken reference if a cut interrupts the seam.
 Straight cap edges on a convex sketch extrusion, including diagonal edges
 that survive **Subtract**, also offer both tools. History keeps the cap and
-the named sketch boundary as the two face references. A straight edge
-created by a rectangular through-cut also works: select one lip edge to
+the named sketch boundary as the two face references. A right-angle outside
+corner between two straight sketch walls supports both tools, including when a
+top bevel has shortened the corner. A straight edge created by a rectangular
+through-cut also works: select one lip edge to
 Fillet or Chamfer it. The edit follows the panel cap and the named side
 of its cutter. **Shift-click** supported straight seams to treat them in
 one operation. A circular through-hole cut by a cylinder supports either
