@@ -101,7 +101,7 @@ fn profile(kind: EdgeTreatment) -> (usize, &'static str) {
     }
 }
 
-fn ring_faces(n: usize, layers: usize) -> Vec<Vec<usize>> {
+pub(super) fn ring_faces(n: usize, layers: usize) -> Vec<Vec<usize>> {
     let mut faces = vec![(0..n).collect()];
     for level in 0..layers - 1 {
         for i in 0..n {

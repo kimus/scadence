@@ -18,6 +18,7 @@ impl Constraint {
                 moving: usize::from((raw[1] - anchor[1]).abs() > (raw[0] - anchor[0]).abs()),
             },
             Tool::Rectangle => Self::Square { center: anchor },
+            Tool::Edit(_) => Self::Free,
         }
     }
 
@@ -116,89 +117,53 @@ pub(super) fn point(
         if origin_distance <= 7. {
             return Some(fixed([0.; 2]));
         }
-        if let Some(topology) = topology
-            && let Some((edge, t, xy)) = topology.snap(raw, 7. * units)
-            && constraint.accepts(xy)
-        {
-            let mut p = fixed(xy);
-            if tool == Tool::Line {
-                p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
-            }
-            p.feedback =
-                topology
-                    .straight_edges()
-                    .find(|(key, _)| *key == edge)
-                    .map(|(_, span)| EdgeFeedback {
-                        span: span.map(|p| plane.world(p)),
-                        extension: false,
-                    });
-            return Some(p);
-        }
     }
-    if tab.model_ui.guides_on
+    let guide_snap = if tab.model_ui.guides_on && sketch.guides.valid(tab.render_revision()) {
+        sketch.guides.snap(
+            raw,
+            units,
+            |p| constraint.accepts(p),
+            topology
+                .into_iter()
+                .flat_map(|t| t.straight_edges().map(|(_, span)| span)),
+        )
+    } else {
+        None
+    };
+    let guided = |snap: guides::Snap| {
+        let mut p = fixed(snap.point);
+        p.kind = snap.crossing.then_some(model::face::SnapKind::Intersection);
+        p.feedback = Some(EdgeFeedback::Guides(snap.guides));
+        p
+    };
+    if guide_snap.as_ref().is_some_and(|s| s.crossing) {
+        return guide_snap.map(guided);
+    }
+    if !tab.model_ui.snap_disabled
         && let Some(topology) = topology
-        && let Some((xy, span, _)) = topology
-            .straight_edges()
-            .filter_map(|(_, span)| extension(raw, span, 80. * units))
-            .filter(|(xy, _, near)| *near <= 7. * units && constraint.accepts(*xy))
-            .min_by(|a, b| a.2.total_cmp(&b.2))
+        && let Some((edge, t, xy)) = topology.snap(raw, 7. * units)
+        && constraint.accepts(xy)
     {
         let mut p = fixed(xy);
-        p.feedback = Some(EdgeFeedback {
-            span: span.map(|p| plane.world(p)),
-            extension: true,
-        });
+        if tool == Tool::Line {
+            p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
+        }
+        p.feedback = topology
+            .straight_edges()
+            .find(|(key, _)| *key == edge)
+            .map(|(_, span)| EdgeFeedback::Edge(span.map(|p| plane.world(p))));
         return Some(p);
+    }
+    if let Some(snap) = guide_snap {
+        return Some(guided(snap));
     }
     let grid = (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab));
     Some(fixed(constraint.place(raw, grid)))
 }
 
-fn extension(
-    point: [f64; 2],
-    [a, b]: [[f64; 2]; 2],
-    limit: f64,
-) -> Option<([f64; 2], [[f64; 2]; 2], f64)> {
-    let v = [b[0] - a[0], b[1] - a[1]];
-    let length = v[0].hypot(v[1]);
-    if length <= 1e-8 {
-        return None;
-    }
-    let unit = v.map(|d| d / length);
-    let at = (point[0] - a[0]) * unit[0] + (point[1] - a[1]) * unit[1];
-    let (end, sign, distance) = if at < 0. {
-        (a, -1., -at)
-    } else if at > length {
-        (b, 1., at - length)
-    } else {
-        return None;
-    };
-    if distance > limit {
-        return None;
-    }
-    let xy = std::array::from_fn(|i| end[i] + sign * unit[i] * distance);
-    let tail = std::array::from_fn(|i| end[i] + sign * unit[i] * limit);
-    Some((xy, [end, tail], (xy[0] - point[0]).hypot(xy[1] - point[1])))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn guides_only_snap_beyond_the_finite_line() {
-        let line = [[2., 3.], [12., 3.]];
-        assert_eq!(
-            extension([17., 4.], line, 8.),
-            Some(([17., 3.], [[12., 3.], [20., 3.]], 1.))
-        );
-        assert_eq!(
-            extension([-1., 5.], line, 8.),
-            Some(([-1., 3.], [[2., 3.], [-6., 3.]], 2.))
-        );
-        assert!(extension([7., 3.], line, 8.).is_none());
-        assert!(extension([24., 3.], line, 8.).is_none());
-    }
 
     #[test]
     fn shift_preserves_an_off_grid_anchor_and_rounds_only_the_free_dimension() {

@@ -7,7 +7,11 @@ use openrscad_syntax::lexer::{SpannedToken, Token, lex};
 mod boolean;
 mod box_face;
 pub(super) mod finished_cap;
+pub(super) mod move_face;
+pub(super) mod planar_rim;
 pub use box_face::{BoxFace, SolidExtrudeMode};
+pub use move_face::{MoveHandle, MoveSlot, SlotSide};
+pub use planar_rim::PlanarRim;
 mod plane;
 pub use plane::{SketchPlane, WorldPlane};
 pub(crate) mod wall;
@@ -20,6 +24,8 @@ pub mod face;
 mod fillet;
 #[cfg(test)]
 mod fillet_tests;
+mod imported;
+pub use imported::ImportedMesh;
 mod parameter;
 pub use parameter::Parameter;
 mod pattern;
@@ -69,6 +75,7 @@ pub struct Feature {
 
 #[derive(Debug)]
 pub enum Geometry {
+    Imported(ImportedMesh),
     Extrude {
         sketch: String,
         distance: Range<usize>,
@@ -80,6 +87,12 @@ pub enum Geometry {
         sketch_backed: bool,
         distance: Range<usize>,
         mode: SolidExtrudeMode,
+    },
+    MoveFace {
+        target: String,
+        box_backed: bool,
+        faces: Vec<MoveHandle>,
+        distance: Range<usize>,
     },
     WallMove {
         target: String,
@@ -97,6 +110,7 @@ pub enum Geometry {
         target: String,
         amount: Range<usize>,
         openings: Vec<SlotRimRef>,
+        planar: Option<PlanarRim>,
     },
     EdgeTreatment {
         kind: EdgeTreatment,
@@ -131,10 +145,45 @@ pub enum Geometry {
 }
 
 impl Feature {
+    pub fn move_face_base<'a>(&'a self, model: &'a Model) -> Option<&'a Feature> {
+        let mut step = self;
+        let mut saw_finish = false;
+        loop {
+            let target = match &step.geometry {
+                Geometry::MoveFace { target, .. } if !saw_finish => target,
+                Geometry::EdgeTreatment { target, .. }
+                | Geometry::SeamTreatment { target, .. }
+                | Geometry::RimTreatment { target, .. } => {
+                    saw_finish = true;
+                    target
+                }
+                Geometry::SolidExtrude {
+                    target,
+                    sketch_backed: false,
+                    mode: SolidExtrudeMode::Add,
+                    ..
+                } if !saw_finish => target,
+                Geometry::Box { .. } => return Some(step),
+                Geometry::Extrude { sketch, .. } => {
+                    return model
+                        .sketch(sketch)
+                        .filter(|s| s.attachment.is_none())
+                        .map(|_| step);
+                }
+                _ => return None,
+            };
+            step = model.by_binding(target)?;
+        }
+    }
+
     pub fn has_box_faces(&self) -> bool {
         matches!(
             self.geometry,
             Geometry::Box { .. }
+                | Geometry::MoveFace {
+                    box_backed: true,
+                    ..
+                }
                 | Geometry::SolidExtrude {
                     sketch_backed: false,
                     ..
@@ -148,6 +197,9 @@ impl Feature {
                 .sketch(sketch)
                 .is_some_and(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none()),
             Geometry::SolidExtrude { sketch_backed, .. } => *sketch_backed,
+            Geometry::MoveFace { target, .. } => model
+                .by_binding(target)
+                .is_some_and(|body| body.has_extrusion_caps(model)),
             Geometry::SeamTreatment { target, .. } | Geometry::RimTreatment { target, .. } => model
                 .by_binding(target)
                 .is_some_and(|body| body.has_extrusion_caps(model)),
@@ -159,7 +211,9 @@ impl Feature {
         let mut step = self;
         loop {
             match &step.geometry {
-                Geometry::SeamTreatment { .. } | Geometry::RimTreatment { .. } => {
+                Geometry::SeamTreatment { .. }
+                | Geometry::RimTreatment { .. }
+                | Geometry::MoveFace { .. } => {
                     return step.has_extrusion_caps(model);
                 }
                 Geometry::SolidExtrude {
@@ -179,9 +233,11 @@ impl Feature {
 
     pub fn operation(&self) -> &'static str {
         match self.geometry {
+            Geometry::Imported(_) => "Imported Geometry",
             Geometry::Extrude { .. }
             | Geometry::SolidExtrude { .. }
             | Geometry::WallMove { .. } => "Extrude",
+            Geometry::MoveFace { .. } => "Move Face",
             Geometry::Box { .. } => "Box",
             Geometry::Cylinder { .. } => "Cylinder",
             Geometry::SeamTreatment { kind, .. } => kind.label(),
@@ -215,6 +271,11 @@ fn at(source: &str, offset: usize, message: impl std::fmt::Display) -> String {
 }
 
 pub fn read(source: &str) -> Result<Model, String> {
+    read_through(source, usize::MAX)
+}
+
+/// Read the model at a complete declaration boundary, retaining its view metadata.
+pub fn read_through(source: &str, through: usize) -> Result<Model, String> {
     if source.lines().next().map(str::trim) != Some(HEADER) {
         return Err(at(source, 0, format!("Expected {HEADER}")));
     }
@@ -252,6 +313,9 @@ pub fn read(source: &str) -> Result<Model, String> {
                 return Err(error("Expected view({ items: { ... } })"));
             };
             model.view = Some(View::read(*arg, declaration.clone()).map_err(error)?);
+            continue;
+        }
+        if declaration.end > through {
             continue;
         }
         if statement.word(0) == "const" && statement.word(1) == "{" {
@@ -389,6 +453,21 @@ pub fn read(source: &str) -> Result<Model, String> {
                     },
                 });
             }
+        } else if rhs.word(0) == "moveFace" && rhs.word(1) == "(" {
+            move_face::read(&mut model, name, rhs, &variables, declaration.clone())
+                .map_err(|message| at(source, statement.span().start, message))?;
+        } else if rhs.word(0) == "importedMesh" && rhs.word(1) == "(" {
+            let mesh = ImportedMesh::read(rhs).map_err(error)?;
+            model.features.push(Feature {
+                body: Item {
+                    id: name.into(),
+                    name: "Imported Body".into(),
+                    hidden: false,
+                },
+                binding: name.into(),
+                declaration,
+                geometry: Geometry::Imported(mesh),
+            });
         } else if rhs.word(0) == "cylinder" && rhs.word(1) == "(" {
             let args = rhs.slice(1..rhs.len()).list("(", ")").map_err(error)?;
             let [properties] = args.as_slice() else {
@@ -499,6 +578,7 @@ pub fn read(source: &str) -> Result<Model, String> {
         | Geometry::RimTreatment { target, .. }
         | Geometry::EdgeTreatment { target, .. }
         | Geometry::WallMove { target, .. }
+        | Geometry::MoveFace { target, .. }
         | Geometry::SolidExtrude {
             target,
             mode: SolidExtrudeMode::Add,
@@ -529,7 +609,8 @@ pub(super) fn inputs(feature: &Feature) -> impl Iterator<Item = &str> {
         | Geometry::SeamTreatment { target, .. }
         | Geometry::RimTreatment { target, .. }
         | Geometry::EdgeTreatment { target, .. }
-        | Geometry::WallMove { target, .. } => [Some(target.as_str()), None],
+        | Geometry::WallMove { target, .. }
+        | Geometry::MoveFace { target, .. } => [Some(target.as_str()), None],
         _ => [None, None],
     };
     [a, b].into_iter().flatten()
@@ -591,6 +672,8 @@ pub(super) struct ResolvedProfiles {
     pub rectangles: BTreeMap<String, [f64; 4]>,
     pub wall_moves: BTreeMap<String, wall::Prism>,
     pub finished_caps: BTreeMap<String, String>,
+    pub planar_rims: BTreeMap<String, String>,
+    pub moved_faces: BTreeMap<String, String>,
 }
 
 impl Model {
@@ -734,6 +817,7 @@ impl Model {
                 Geometry::EdgeTreatment { target, .. } | Geometry::SeamTreatment { target, .. } |
                 Geometry::RimTreatment { target, .. } if self.treatment_suppression(&feature.binding) == Some(true) =>
                     format!("scadence_body_{target}();"),
+                Geometry::Imported(mesh) => mesh.scad(),
                 Geometry::Extrude {
                     sketch,
                     distance,
@@ -789,6 +873,8 @@ impl Model {
                     let [w, d, h] = size.clone().map(|span| source[span].trim());
                     format!("translate([{x}, {y}, {z}]) cube([{w}, {d}, {h}]); ")
                 }
+                Geometry::MoveFace { .. } => profiles.moved_faces.get(&feature.binding).cloned().unwrap_or_else(||
+                    "assert(false, \"Move Face needs a resolved body\");".into()),
                 Geometry::WallMove { .. } => profiles
                     .wall_moves
                     .get(&feature.binding)
@@ -816,8 +902,12 @@ impl Model {
                     target,
                     amount,
                     openings,
+                    planar,
                 } => {
-                    if !openings.is_empty() {
+                    if planar.is_some() {
+                        profiles.planar_rims.get(&feature.binding).cloned().unwrap_or_else(||
+                            "assert(false, \"The planar rim must be resolved from the current body\");".into())
+                    } else if !openings.is_empty() {
                         profiles.slot_rims.get(&feature.binding).map_or_else(
                             || format!("scadence_body_{target}();"),
                             |slots| {

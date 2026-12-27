@@ -347,6 +347,46 @@ const outline = sketch({ drawings: {
             inner.step_issues
         );
         let mesh = &inner.bodies[0].1;
+        for (handles, distance, expected) in [
+            ("\"right\", \"front\"", 3, ([0., -3., 0.], [43., 25., 6.])),
+            ("\"top\"", 3, ([0., 0., 0.], [40., 25., 9.])),
+            ("\"bottom\"", 2, ([0., 0., -2.], [40., 25., 6.])),
+            (
+                "{slot: \"opening\", side: \"end\"}",
+                -2,
+                ([0., 0., 0.], [40., 25., 6.]),
+            ),
+            (
+                "{slot: \"opening\", side: \"left\"}",
+                -1,
+                ([0., 0., 0.], [40., 25., 6.]),
+            ),
+        ] {
+            let moved = format!(
+                "{both}const moved = moveFace(eased, {{ faces: [{handles}], distance: {distance} }});"
+            );
+            let result = crate::render_model(&moved, None).result.unwrap();
+            assert!(
+                result.step_issues.is_empty(),
+                "{tool} {handles}: {:?}",
+                result.step_issues
+            );
+            let moved = &result.bodies[0].1;
+            assert_eq!(crate::mesh_bounds(moved), expected);
+            let (lo, hi) = expected;
+            // Neither the outside bevel nor the lip stays on the old placement plane.
+            assert!(!cap_hits(moved, [20., lo[1] + 0.4], hi[2]));
+            assert!(cap_hits(moved, [20., lo[1] + 0.4], lo[2]));
+            assert_eq!(face_loops(moved, hi[2]), 2);
+            assert!(!cap_hits(moved, [20., 15.3], hi[2]));
+            if handles.ends_with("end\"}") {
+                assert!(!cap_hits(moved, [30., 12.], lo[2]) && cap_hits(mesh, [30., 12.], 0.));
+            }
+        }
+        let too_thin =
+            format!("{both}const moved = moveFace(eased, {{ faces: [\"top\"], distance: -5 }});");
+        let blocked = crate::render_model(&too_thin, None).result.unwrap();
+        assert!(blocked.step_issues["moved"].message.contains("finish"));
         assert!(!cap_hits(mesh, [20., 15.3], 6.) && cap_hits(mesh, [20., 15.3], 0.));
         assert_eq!(face_loops(mesh, 6.), 2);
         let edge = inner.straight_seams["body"].iter().find(|seam| {
@@ -453,6 +493,93 @@ const outline = sketch({ drawings: {
                 .contains("available setback")
         );
     }
+}
+
+#[test]
+fn contour_treatments_follow_outer_and_inner_slot_rims_without_a_slot_reference() {
+    let source = r#"// scadence-model:1
+const radius = 4;
+const outline = sketch({ drawings: { profile: slot({ at: [20,15], width: radius*2, length: 20, angle: 0 }) } });
+const boss = extrude(outline, { distance: 8 });
+"#;
+    for (kind, field) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let outer = format!(
+            "{source}const eased = {kind}(boss, {{ rim: {{face: \"top\", loop: \"outer\"}}, {field}: 1 }});\n"
+        );
+        let original = crate::render_model(source, None).result.unwrap();
+        let result = crate::render_model(&outer, None).result.unwrap();
+        assert!(
+            result.step_issues.is_empty() && result.diagnostics.is_empty(),
+            "{kind}: {:?} {}",
+            result.step_issues,
+            result.diagnostics
+        );
+        let mesh = &result.bodies[0].1;
+        assert!(!cap_hits(mesh, [20., 18.5], 8.) && cap_hits(mesh, [20., 18.5], 0.));
+        assert!(cap_hits(mesh, [20., 15.], 8.));
+        let volume = crate::mesh_volume(mesh);
+        assert!(volume > 0. && volume < crate::mesh_volume(&original.bodies[0].1));
+        let edited = outer.replace("radius = 4", "radius = 5");
+        let resized = crate::render_model(&edited, None).result.unwrap();
+        assert!(
+            resized.step_issues.is_empty() && crate::mesh_volume(&resized.bodies[0].1) > volume
+        );
+        let invalid = outer.replace(&format!("{field}: 1"), &format!("{field}: 4"));
+        assert!(
+            crate::render_model(&invalid, None)
+                .result
+                .unwrap()
+                .step_issues
+                .contains_key("eased")
+        );
+
+        let inner = format!(
+            "{source}const blank = box({{ size: [40,30,6] }});\nconst opened = subtract(blank, boss);\nconst eased = {kind}(opened, {{ rim: {{face: \"top\", loop: \"inner\"}}, {field}: 1 }});\n"
+        );
+        let result = crate::render_model(&inner, None).result.unwrap();
+        assert!(
+            result.step_issues.is_empty() && result.diagnostics.is_empty(),
+            "{kind}: {:?} {}",
+            result.step_issues,
+            result.diagnostics
+        );
+        let mesh = &result
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "blank")
+            .unwrap()
+            .1;
+        assert!(!cap_hits(mesh, [20., 19.5], 6.) && cap_hits(mesh, [20., 19.5], 0.));
+        assert_eq!(face_loops(mesh, 6.), 2);
+    }
+}
+
+#[test]
+fn contour_rims_work_on_a_non_horizontal_face_and_reject_non_square_walls() {
+    let source = r#"// scadence-model:1
+const blank = box({ size: [10,12,8] });
+const eased = chamfer(blank, { rim: { face: "left", loop: "outer" }, distance: 1 });
+"#;
+    let output = crate::render_model(source, None).result.unwrap();
+    assert!(output.step_issues.is_empty() && output.diagnostics.is_empty());
+    let mesh = &output.bodies[0].1;
+    let volume = crate::mesh_volume(mesh);
+    assert!((930. ..950.).contains(&volume), "{volume}");
+    assert!(
+        mesh.positions
+            .iter()
+            .filter(|p| p[0].abs() < 1e-5)
+            .all(|p| (1. ..=11.).contains(&p[1]) && (1. ..=7.).contains(&p[2]))
+    );
+    let repeated = format!(
+        "{source}const next = fillet(eased, {{ rim: {{face: \"left\", loop: \"outer\"}}, radius: 0.5 }});"
+    );
+    let result = crate::render_model(&repeated, None).result.unwrap();
+    assert!(
+        result.step_issues["next"]
+            .message
+            .contains("perpendicular wall")
+    );
 }
 
 #[test]
@@ -651,6 +778,41 @@ fn one_treatment_bevels_all_50_pegboard_openings() {
                 -90. + 20. * row as f32,
             ];
             assert!(!cap_hits(mesh, p, 4.) && cap_hits(mesh, p, 0.));
+        }
+    }
+}
+
+#[test]
+fn movie_pegboard_keeps_all_fifty_through_openings() {
+    let source = include_str!("../../../../examples/pegboard-movie.scadence");
+    let mut replay = crate::replay::Replay::new(source.into(), None).unwrap();
+    let mut finished = None;
+    while let Some(step) = replay.advance() {
+        finished = Some(step.unwrap());
+    }
+    let finished = finished.unwrap();
+    let plate = &finished
+        .bodies
+        .iter()
+        .find(|(id, _)| id == "body_1")
+        .unwrap()
+        .1;
+    assert_eq!(face_loops(plate, 4.), 51);
+    for row in 0..10 {
+        for column in 0..5 {
+            let center = [
+                -90. + 40. * column as f32 + 20. * (row % 2) as f32,
+                -90. + 20. * row as f32,
+            ];
+            assert!(
+                !vertical_ray_hits(plate, center),
+                "Closed opening at {center:?}"
+            );
+            let lip = [center[0] + 2.8, center[1]];
+            assert!(
+                !cap_hits(plate, lip, 4.) && cap_hits(plate, lip, 0.),
+                "Missing top slot fillet at {center:?}"
+            );
         }
     }
 }

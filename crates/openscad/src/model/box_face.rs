@@ -207,6 +207,20 @@ pub(super) fn resolved_extents(
                     size: [w.to_string(), h.to_string(), height],
                 };
             }
+            Geometry::MoveFace {
+                target,
+                box_backed: true,
+                faces,
+                distance,
+            } => {
+                for handle in faces {
+                    let MoveHandle::Face(face) = handle else {
+                        return None;
+                    };
+                    steps.push((*face, &source[distance.clone()], SolidExtrudeMode::Add));
+                }
+                feature = model.by_binding(target)?;
+            }
             Geometry::SolidExtrude {
                 target,
                 face,

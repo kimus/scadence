@@ -42,17 +42,20 @@ def orthographic_fixture(steps):
     return sorted(result, key=lambda step: step["t"])
 
 
-def run(tmp, name, steps, seconds, snap=None, size=None, orthographic=True):
+def run(tmp, name, steps, seconds, snap=None, size=None, orthographic=True, *, video=None):
     script = tmp / f"{name}.json"
     tree = tmp / f"{name}.tree"
     script.write_text(json.dumps(orthographic_fixture(steps) if orthographic else steps))
+    fps = 30 if video else 60
     command = ["target/debug/scadence", "--script", str(script), "--realtime", "--frames",
-               str(int(seconds * 60)), "--tree", str(tree)]
+               str(int(seconds * fps)), "--tree", str(tree)]
+    if video:
+        command += ["--video", str(video), "--fps", str(fps)]
     if snap:
         command += ["--snap", snap]
     if size:
         command += ["--size", f"{size[0]}x{size[1]}"]
-    result = subprocess.run(command, capture_output=True, timeout=max(24, seconds + 10))
+    result = subprocess.run(command, capture_output=True, timeout=180 if video else max(24, seconds + 10))
     stderr = result.stderr.decode()
     assert result.returncode == 0, stderr
     warnings = [line for line in stderr.splitlines() if

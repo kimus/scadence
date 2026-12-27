@@ -21,5 +21,7 @@ separate [`skadis-pegboard.scadence`](skadis-pegboard.scadence) is the
 parametric, code-first example. [`pegboard-finished.scadence`](pegboard-finished.scadence)
 adds a 1 mm outside bevel and a 0.6 mm bevel on all 50 front slot openings.
 
+Open [`move-face-block.scadence`](move-face-block.scadence) to compare **Move Face** and **Extrude Face**. Move the top or an outer side to carry the outer bevels to the new perimeter. Move a straight slot wall or a rounded end to resize the opening without editing its sketch.
+
 For repeatable tests, edit a temporary copy of this folder. Saves made in
 Scadence invalidate affected previews, including nested dependencies.

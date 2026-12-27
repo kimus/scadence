@@ -22,7 +22,8 @@ including one bevel operation for all 50 front openings.*
 
 [macOS downloads](https://github.com/kimus/scadence/releases) are attached to
 published releases as ZIP archives for Apple silicon on the latest macOS.
-Release builds are ad hoc signed, not notarized. If there are no releases yet, build locally below.
+Release builds are ad hoc signed, not notarized. See the [changelog](CHANGELOG.md)
+for what’s new, or build locally below.
 
 ## Try a model
 

@@ -1,0 +1,25 @@
+// scadence-model:1
+const thickness = 18;
+const outline = sketch({ drawings: {
+    plate: rectangle({ at: [0,0], size: [40,20] }),
+    opening: slot({ at: [20,10], width: 10, length: 20, angle: 0 }),
+} });
+const blank = extrude(outline.face({ paths: [
+    [["plate.bottom","plate.bottom@0","plate.bottom@1"],
+     ["plate.right","plate.bottom@1","plate.right@1"],
+     ["plate.top","plate.right@1","plate.top@1"],
+     ["plate.left","plate.top@1","plate.bottom@0"]],
+    [["opening.end","opening.end@0","opening.end@1"],
+     ["opening.upper","opening.end@1","opening.start@0"],
+     ["opening.start","opening.start@0","opening.lower@0"],
+     ["opening.lower","opening.lower@0","opening.end@0"]],
+] }), { distance: thickness });
+const outside = chamfer(blank, { seams: [
+    ["top", ["plate.bottom","plate.bottom@0","plate.bottom@1"]],
+    ["top", ["plate.right","plate.bottom@1","plate.right@1"]],
+    ["top", ["plate.top","plate.right@1","plate.top@1"]],
+    ["top", ["plate.left","plate.top@1","plate.bottom@0"]],
+], distance: 1 });
+const finished = chamfer(outside, { rim: { extrusion: blank, drawing: "opening" }, distance: 1 });
+
+view({ items: { blank: { name: "Finished slotted block" } } });

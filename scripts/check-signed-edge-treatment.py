@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory() as work:
                   dict(t=2.79,menu='file-save')], 3.32)
     assert absent(applied,'model-extrude-distance')
     saved = model.read_text()
-    prefix = 'extrude(blank.face("top"), { distance: '
+    prefix = 'moveFace(blank, { faces: ["top"], distance: '
     assert prefix in saved and 0 < float(saved.split(prefix)[1].split(' ')[0]) < 8, saved
     model.write_text(source)
     pull_frame = tmp / 'neutral-solid-extrude.png'

@@ -44,6 +44,14 @@ pub(super) fn start(tab: &mut Tab, seed: &str, tx: &mut Tx) {
     tx.focus_when_shown_in("model-pattern-count-0", "input", false);
 }
 
+pub(crate) fn replay_tool(tab: &mut Tab, seed: &str, values: [[String; 2]; 3]) {
+    tab.model_ui.pattern = Some(Draft {
+        seed: seed.to_owned(),
+        revision: tab.document.revision(),
+        fields: values.map(|axis| axis.map(|value| TextEdit::new(&value))),
+    });
+}
+
 fn apply(tab: &mut Tab) -> bool {
     let Some(draft) = tab
         .model_ui

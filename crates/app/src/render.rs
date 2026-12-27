@@ -102,11 +102,12 @@ type TreatmentTopology = BTreeMap<String, Vec<TreatmentSurface>>;
 #[derive(Default)]
 struct RenderViews {
     solids: SolidTopology,
-    treatments: TreatmentTopology,
 }
 
 pub struct TreatmentSurface {
     pub binding: String,
+    pub rim: bool,
+    pub slot_drawing: Option<String>,
     pub before: Arc<crate::solid_mesh::SurfaceProbe>,
     pub after: Arc<crate::solid_mesh::SurfaceProbe>,
 }
@@ -126,6 +127,8 @@ fn treatment_surfaces(views: Vec<TreatmentView>) -> TreatmentTopology {
             .or_default()
             .push(TreatmentSurface {
                 binding: view.binding,
+                rim: view.rim,
+                slot_drawing: view.slot_drawing,
                 before: probe(&view.before),
                 after: probe(&view.after),
             });
@@ -145,9 +148,9 @@ pub struct PreviewResult {
     pub sketch_revision: Option<RenderRevision>,
     pub bodies: Vec<(String, Arc<Mesh>)>,
     pub solids: SolidTopology,
-    pub treatments: TreatmentTopology,
     pub sketch_walls: BTreeMap<String, Vec<scadence_openscad::model::SketchWall>>,
     pub slot_rims: BTreeMap<String, Vec<scadence_openscad::model::SlotRim>>,
+    pub move_slots: BTreeMap<String, Vec<scadence_openscad::model::MoveSlot>>,
     pub straight_seams: BTreeMap<String, Vec<scadence_openscad::model::StraightSeam>>,
 }
 
@@ -237,7 +240,6 @@ impl Render {
                     tab.preview.finish(requested, output.result);
                     if succeeded {
                         tab.preview.solids = views.solids;
-                        tab.preview.treatments = views.treatments;
                         crate::modeling::solid_selection::preview_replaced(tab);
                     }
                     if tab.document.is_model()
@@ -303,6 +305,11 @@ impl Render {
         } else {
             None
         };
+        let capture = match draft {
+            None => true,
+            Some(DraftJob::Extrude(_)) => extrude::moving(tab),
+            Some(DraftJob::Edge(_)) => edge_treatment::edited_binding(tab).is_some(),
+        };
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
         let draft_surface = draft
@@ -314,13 +321,19 @@ impl Render {
         match std::thread::Builder::new()
             .name("openrscad-render".into())
             .spawn(move || {
-                let mut output = if model && draft.is_none() {
+                let mut output = if model && capture {
                     render_model_with_history(&source, path.as_deref())
                 } else if model {
                     render_model_draft(&source, path.as_deref(), probe.as_deref())
                 } else {
                     render_tracked(&source, path.as_deref(), &overrides)
                 };
+                let treatments = output
+                    .result
+                    .as_mut()
+                    .ok()
+                    .map(|r| treatment_surfaces(std::mem::take(&mut r.treatment_views)))
+                    .unwrap_or_default();
                 let solids = if model {
                     output.result.as_ref().map_or_else(
                         |_| SolidTopology::new(),
@@ -337,13 +350,15 @@ impl Render {
                                 .map(|(id, mesh)| {
                                     (
                                         id.clone(),
-                                        Arc::new(Geometry::new(
+                                        Arc::new(Geometry::with_treatments(
                                             mesh,
                                             draft_surface.as_ref().map_or_else(
                                                 || filleted_bodies.contains(id),
                                                 |(_, rounded)| *rounded,
                                             ),
                                             finished_cap_bodies.contains(id),
+                                            treatments.get(id).map_or(&[], Vec::as_slice),
+                                            rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
                                         )),
                                     )
                                 })
@@ -353,13 +368,7 @@ impl Render {
                 } else {
                     SolidTopology::new()
                 };
-                let treatments = output
-                    .result
-                    .as_mut()
-                    .ok()
-                    .map(|r| treatment_surfaces(std::mem::take(&mut r.treatment_views)))
-                    .unwrap_or_default();
-                let _ = send.send((output, RenderViews { solids, treatments }));
+                let _ = send.send((output, RenderViews { solids }));
             }) {
             Ok(_) => {
                 self.running = Some(Job {
@@ -386,6 +395,30 @@ impl PreviewResult {
         self.failed || !self.step_issues.is_empty()
     }
 
+    pub(super) fn show_replay(
+        &mut self,
+        revision: RenderRevision,
+        rendered: Rendered,
+        filleted: &BTreeSet<String>,
+        finished_caps: &BTreeSet<String>,
+    ) {
+        self.solids = rendered
+            .bodies
+            .iter()
+            .map(|(id, mesh)| {
+                let geometry = Geometry::with_treatments(
+                    mesh,
+                    filleted.contains(id),
+                    finished_caps.contains(id),
+                    &[],
+                    rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
+                );
+                (id.clone(), Arc::new(geometry))
+            })
+            .collect();
+        self.finish(revision, Ok(rendered));
+    }
+
     fn finish(&mut self, revision: RenderRevision, result: Result<Rendered, String>) {
         self.failed = result.is_err();
         self.message = match result {
@@ -397,6 +430,7 @@ impl PreviewResult {
                 step_issues,
                 sketch_walls,
                 slot_rims,
+                move_slots,
                 straight_seams,
                 failed_bodies,
                 ..
@@ -404,6 +438,7 @@ impl PreviewResult {
                 self.outline = outline;
                 self.sketch_walls = sketch_walls;
                 self.slot_rims = slot_rims;
+                self.move_slots = move_slots;
                 self.straight_seams = straight_seams;
                 self.sketch_revision = Some(revision);
                 self.step_issues = step_issues;
