@@ -18,6 +18,7 @@ impl Constraint {
                 moving: usize::from((raw[1] - anchor[1]).abs() > (raw[0] - anchor[0]).abs()),
             },
             Tool::Rectangle => Self::Square { center: anchor },
+            Tool::Edit(_) => Self::Free,
         }
     }
 
@@ -79,7 +80,14 @@ pub(super) fn point(
         world: plane.world(local),
         source: format!("[{a},{b}]"),
         kind: None,
+        feedback: None,
     };
+    let topology = sketch
+        .id
+        .as_deref()
+        .and_then(|id| sketch_faces::outline(tab, id))
+        .and_then(|outline| outline.topology.as_ref());
+    let units = projection.world_per_pixel(plane.world(raw));
     if !tab.model_ui.snap_disabled {
         let distance = |world| {
             let [a, b] = projection.screen(world);
@@ -109,20 +117,45 @@ pub(super) fn point(
         if origin_distance <= 7. {
             return Some(fixed([0.; 2]));
         }
-        if let Some((edge, t, xy)) =
-            outline
-                .and_then(|o| o.topology.as_ref())
-                .and_then(|topology| {
-                    topology.snap(raw, 7. * projection.world_per_pixel(plane.world(raw)))
-                })
-            && constraint.accepts(xy)
-        {
-            let mut p = fixed(xy);
-            if tool == Tool::Line {
-                p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
-            }
-            return Some(p);
+    }
+    let guide_snap = if tab.model_ui.guides_on && sketch.guides.valid(tab.render_revision()) {
+        sketch.guides.snap(
+            raw,
+            units,
+            |p| constraint.accepts(p),
+            topology
+                .into_iter()
+                .flat_map(|t| t.straight_edges().map(|(_, span)| span)),
+        )
+    } else {
+        None
+    };
+    let guided = |snap: guides::Snap| {
+        let mut p = fixed(snap.point);
+        p.kind = snap.crossing.then_some(model::face::SnapKind::Intersection);
+        p.feedback = Some(EdgeFeedback::Guides(snap.guides));
+        p
+    };
+    if guide_snap.as_ref().is_some_and(|s| s.crossing) {
+        return guide_snap.map(guided);
+    }
+    if !tab.model_ui.snap_disabled
+        && let Some(topology) = topology
+        && let Some((edge, t, xy)) = topology.snap(raw, 7. * units)
+        && constraint.accepts(xy)
+    {
+        let mut p = fixed(xy);
+        if tool == Tool::Line {
+            p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
         }
+        p.feedback = topology
+            .straight_edges()
+            .find(|(key, _)| *key == edge)
+            .map(|(_, span)| EdgeFeedback::Edge(span.map(|p| plane.world(p))));
+        return Some(p);
+    }
+    if let Some(snap) = guide_snap {
+        return Some(guided(snap));
     }
     let grid = (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab));
     Some(fixed(constraint.place(raw, grid)))

@@ -43,12 +43,17 @@ with tempfile.TemporaryDirectory() as directory:
     invalid = run(tmp, "invalid", draft + field(2.49, "chamfer-distance", "8")
                   + [dict(t=3.12, menu="file-save")], 3.55)
     assert "less than half" in item(invalid, "chamfer-error")["text"]
+    assert absent(invalid, "chamfer-apply") and absent(invalid, "chamfer-cancel")
     assert model.read_text() == original
     canceled = run(tmp, "cancel", draft + [key(2.56, "Escape"), dict(t=2.90, menu="file-save")], 3.3)
     assert absent(canceled, "chamfer-distance") and selection(canceled) == "2 edges"
     assert model.read_text() == original
 
-    apply = draft + [tap(2.53, "chamfer-apply")]
+    back_tab = run(tmp, "back-tab", draft + [key(2.53, "Tab", shift=True),
+                   dict(t=2.90, menu="file-save")], 3.3)
+    assert item(back_tab, "chamfer-distance") and model.read_text() == original
+
+    apply = draft + [key(2.53, "Tab")]
     undone = run(tmp, "undo", apply + [key(3.21, "z", cmd=True), dict(t=3.82, menu="file-save")], 4.25)
     assert model.read_text() == original and absent(undone, "chamfer-error")
     x, y = project(rect, [-26.5, -6, 15])

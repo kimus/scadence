@@ -24,9 +24,14 @@ impl SlotEnd {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SlotRimRef {
-    pub cut: String,
-    pub index: [u32; 2],
+    pub origin: SlotOrigin,
     pub end: Option<SlotEnd>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SlotOrigin {
+    Cut { binding: String, index: [u32; 2] },
+    Sketch { extrusion: String, drawing: String },
 }
 
 impl SlotRimRef {
@@ -34,7 +39,14 @@ impl SlotRimRef {
         let end = self
             .end
             .map_or_else(String::new, |end| format!(", end: {:?}", end.name()));
-        format!("{{ cut: {}, index: {:?}{end} }}", self.cut, self.index)
+        match &self.origin {
+            SlotOrigin::Cut { binding, index } => {
+                format!("{{ cut: {binding}, index: {index:?}{end} }}")
+            }
+            SlotOrigin::Sketch { extrusion, drawing } => {
+                format!("{{ extrusion: {extrusion}, drawing: {drawing:?}{end} }}")
+            }
+        }
     }
 }
 
@@ -120,6 +132,13 @@ impl SlotRim {
         (length - perimeter).abs() <= 128. * tolerance
     }
 
+    pub fn contains_edge(&self, end: Option<SlotEnd>, edge: [[f64; 3]; 2], tolerance: f64) -> bool {
+        edge.into_iter().all(|point| match end {
+            Some(end) => self.end_angle(end, point, tolerance).is_some(),
+            None => self.on_lip(point, tolerance),
+        })
+    }
+
     pub fn on_lip(&self, point: [f64; 3], tolerance: f64) -> bool {
         let [dx, dy] = [point[0] - self.center[0], point[1] - self.center[1]];
         let [u, v] = self.axis;
@@ -135,6 +154,37 @@ pub(in crate::model) fn read_slot(tokens: Tokens<'_>) -> Result<SlotRimRef, Stri
     let error =
         "Expected rim: { cut: subtractBinding, index: [column, row], end?: \"start\" or \"end\" }";
     let options = tokens.options().map_err(|_| error)?;
+    let binding = |name| {
+        options
+            .get(name)
+            .filter(|t| t.len() == 1)
+            .and_then(|t| t.ident(0))
+            .ok_or(error)
+    };
+    let read_end = || match options.get("end").map(|t| t.text()) {
+        None => Ok(None),
+        Some("\"start\"") => Ok(Some(SlotEnd::Start)),
+        Some("\"end\"") => Ok(Some(SlotEnd::End)),
+        _ => Err(error),
+    };
+    if options.contains_key("extrusion") {
+        if options
+            .keys()
+            .any(|key| !matches!(*key, "extrusion" | "drawing" | "end"))
+        {
+            return Err("Expected rim: { extrusion: bodyBinding, drawing: \"slotKey\", end?: \"start\" or \"end\" }".into());
+        }
+        let extrusion = binding("extrusion")?.to_owned();
+        let drawing = options
+            .get("drawing")
+            .and_then(|t| serde_json::from_str::<String>(t.text()).ok())
+            .filter(|key| is_identifier(key))
+            .ok_or("Sketch slot rim needs a quoted drawing key")?;
+        return Ok(SlotRimRef {
+            origin: SlotOrigin::Sketch { extrusion, drawing },
+            end: read_end()?,
+        });
+    }
     let cut = options
         .get("cut")
         .filter(|t| t.len() == 1)
@@ -154,19 +204,16 @@ pub(in crate::model) fn read_slot(tokens: Tokens<'_>) -> Result<SlotRimRef, Stri
     {
         return Err(error.into());
     }
-    let end = match options.get("end").map(|t| t.text()) {
-        None => None,
-        Some("\"start\"") => Some(SlotEnd::Start),
-        Some("\"end\"") => Some(SlotEnd::End),
-        _ => return Err(error.into()),
-    };
+    let end = read_end()?;
     let index = [
         x.text().parse().map_err(|_| error)?,
         y.text().parse().map_err(|_| error)?,
     ];
     Ok(SlotRimRef {
-        cut: cut.into(),
-        index,
+        origin: SlotOrigin::Cut {
+            binding: cut.into(),
+            index,
+        },
         end,
     })
 }
@@ -204,17 +251,23 @@ pub(crate) fn instances(
     model: &Model,
     source: &str,
     feature: &Feature,
+    sketch_rims: &BTreeMap<&str, Vec<SlotRim>>,
     mut evaluate: impl FnMut(&[&str]) -> Option<Vec<f64>>,
 ) -> Vec<SlotRim> {
+    let mut slots = straight_seam::sketch_ancestor(model, feature)
+        .and_then(|f| sketch_rims.get(f.binding.as_str()))
+        .cloned()
+        .unwrap_or_default();
     let cuts = available_cuts(model, feature);
     if cuts.is_empty() {
-        return vec![];
+        return slots;
     }
-    let Some((_, bottom, top)) = straight_seam::box_slab(model, source, feature, &mut evaluate)
-    else {
-        return vec![];
+    let slab = straight_seam::box_slab(model, source, feature, &mut evaluate)
+        .map(|(_, bottom, top)| (bottom, top))
+        .or_else(|| xy_extrusion_slab(model, source, feature, &mut evaluate));
+    let Some((bottom, top)) = slab else {
+        return slots;
     };
-    let mut slots = Vec::new();
     for (cut, cutter) in cuts {
         let Some(seed) = model.by_binding(cutter) else {
             continue;
@@ -279,8 +332,10 @@ pub(crate) fn instances(
             for j in 0..count[1] {
                 slots.push(SlotRim {
                     reference: SlotRimRef {
-                        cut: cut.binding.clone(),
-                        index: [i, j],
+                        origin: SlotOrigin::Cut {
+                            binding: cut.binding.clone(),
+                            index: [i, j],
+                        },
                         end: None,
                     },
                     center: [x + f64::from(i) * spacing[0], y + f64::from(j) * spacing[1]],
@@ -296,6 +351,106 @@ pub(crate) fn instances(
     slots
 }
 
+fn xy_extrusion_slab(
+    model: &Model,
+    source: &str,
+    feature: &Feature,
+    evaluate: &mut impl FnMut(&[&str]) -> Option<Vec<f64>>,
+) -> Option<(f64, f64)> {
+    let base = straight_seam::sketch_ancestor(model, feature)?;
+    let Geometry::Extrude {
+        sketch, distance, ..
+    } = &base.geometry
+    else {
+        return None;
+    };
+    let sketch = model.sketch(sketch)?;
+    let plane = sketch.basis([0.; 3]);
+    if plane.orientation != WorldPlane::Xy {
+        return None;
+    }
+    let z = &sketch.world_translation(model, source)[2];
+    let values = evaluate(&[z, &source[distance.clone()]])?;
+    let [start, distance] = values[..] else {
+        return None;
+    };
+    let end = start + distance * plane.normal()[2];
+    (start != end).then_some((start.min(end), start.max(end)))
+}
+
+/// Only complete named slot drawings used as holes in the chosen profile.
+pub(crate) fn sketch_openings(
+    feature: &Feature,
+    sketch: &Sketch,
+    source: &str,
+    plane: SketchPlane,
+    height: f64,
+    (paths, boundary): (&[Vec<face::Point>], &face::Boundary),
+    mut evaluate: impl FnMut(&[&str]) -> Option<Vec<f64>>,
+) -> Vec<SlotRim> {
+    if plane.normal()[2] <= 0. || !height.is_finite() || height <= 0. {
+        return vec![];
+    }
+    paths
+        .iter()
+        .zip(boundary)
+        .enumerate()
+        .filter_map(|(i, (path, spans))| {
+            let interior = paths
+                .iter()
+                .enumerate()
+                .filter(|(j, outer)| i != *j && face::contains(outer, path[0]))
+                .count()
+                % 2
+                == 1;
+            if !interior || spans.len() != 4 {
+                return None;
+            }
+            let (key, _) = spans[0][0].rsplit_once('.')?;
+            let edges = spans
+                .iter()
+                .map(|span| span[0].rsplit_once('.'))
+                .collect::<Option<BTreeSet<_>>>()?;
+            if edges
+                != ["end", "lower", "start", "upper"]
+                    .into_iter()
+                    .map(|name| (key, name))
+                    .collect()
+            {
+                return None;
+            }
+            let Drawing::Slot { fields } =
+                &sketch.drawings[sketch.keys.iter().position(|k| k == key)?]
+            else {
+                return None;
+            };
+            let [x, y, width, length, angle] =
+                evaluate(&fields.each_ref().map(|r| &source[r.clone()]))?
+                    .try_into()
+                    .ok()?;
+            if width <= 0. || length <= width {
+                return None;
+            }
+            let (sin, cos) = f64::to_radians(angle).sin_cos();
+            Some(SlotRim {
+                reference: SlotRimRef {
+                    origin: SlotOrigin::Sketch {
+                        extrusion: feature.binding.clone(),
+                        drawing: key.to_owned(),
+                    },
+                    end: None,
+                },
+                center: [x + plane.origin[0], y + plane.origin[1]],
+                height: plane.origin[2] + height,
+                thickness: height,
+                axis: [cos, sin],
+                half: (length - width) * 0.5,
+                radius: width * 0.5,
+            })
+        })
+        .collect()
+}
+
 fn slot_profile(
     model: &Model,
     source: &str,
@@ -305,7 +460,7 @@ fn slot_profile(
 ) -> Option<[f64; 7]> {
     let sketch = model
         .sketch(sketch)
-        .filter(|s| s.orientation == WorldPlane::Xy)?;
+        .filter(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none())?;
     let [Drawing::Slot { fields }] = sketch.drawings.as_slice() else {
         return None;
     };
@@ -330,6 +485,14 @@ fn slot_profile(
 }
 
 pub(crate) fn cap_segments(mesh: &scadence_viewport::Mesh, z: f64) -> (Vec<[[f64; 3]; 2]>, f64) {
+    plane_segments(mesh, 2, z)
+}
+
+pub(crate) fn plane_segments(
+    mesh: &scadence_viewport::Mesh,
+    axis: usize,
+    plane: f64,
+) -> (Vec<[[f64; 3]; 2]>, f64) {
     let tolerance = 8.
         * f64::from(f32::EPSILON)
         * mesh
@@ -343,7 +506,7 @@ pub(crate) fn cap_segments(mesh: &scadence_viewport::Mesh, z: f64) -> (Vec<[[f64
         let vertices = ids.map(|i| mesh.positions[i as usize]);
         if vertices
             .iter()
-            .any(|p| (f64::from(p[2]) - z).abs() > tolerance)
+            .any(|p| (f64::from(p[axis]) - plane).abs() > tolerance)
         {
             continue;
         }

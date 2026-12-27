@@ -7,6 +7,10 @@ use super::*;
 
 const BAND: f32 = 7.;
 
+pub(super) fn grid_step(tab: &Tab) -> Option<f64> {
+    (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab))
+}
+
 pub(super) fn quantize(value: f64, step: f64) -> f64 {
     // Decimal grid units keep common values like 0.6 readable in source.
     let scale = 10_f64.powf((-step.log10()).ceil().max(0.));
@@ -79,17 +83,25 @@ fn marker(shape: Shape, [x, y]: [f32; 2], kind: SnapKind, hover: bool) -> Shape 
 }
 
 pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
-    if tab.model_ui.snap_disabled || !workspace::editing(tab) {
+    if !workspace::editing(tab) {
         return None;
     }
     let hover = workspace::snap_hover(tab);
+    let geometry = !tab.model_ui.snap_disabled;
+    if !geometry && hover.is_none() {
+        return None;
+    }
     let origin = workspace::grid_plane(tab).origin;
-    let outline = workspace::id(tab).and_then(|id| sketch_faces::outline(tab, id));
+    let outline = if geometry {
+        workspace::id(tab).and_then(|id| sketch_faces::outline(tab, id))
+    } else {
+        None
+    };
     let projection = Projection::current(tab, size);
     let mut shape = Shape::new();
     let in_view = |[x, y]: [f32; 2]| (0. ..=size[0]).contains(&x) && (0. ..=size[1]).contains(&y);
     let [x, y] = projection.screen(origin);
-    if in_view([x, y]) {
+    if geometry && in_view([x, y]) {
         let r = 4.;
         shape = shape.fill(
             vec![[x - r, y], [x, y - r], [x + r, y], [x, y + r]],
@@ -112,7 +124,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         let point = projection.screen(world);
         in_view(point).then_some((point, kind))
     });
-    if let Some((point, kind)) = hint {
+    if geometry && let Some((point, kind)) = hint {
         shape = marker(shape, point, kind, true);
     }
     Some(
@@ -121,11 +133,11 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .clip_rounded(0.)
             .inert()
-            .child(
+            .children(geometry.then(|| {
                 canvas(shape)
                     .key("model-snap-markers")
-                    .size(size[0], size[1]),
-            )
+                    .size(size[0], size[1])
+            }))
             .children(hint.map(|([x, y], kind)| {
                 row()
                     .key("model-snap-hint")

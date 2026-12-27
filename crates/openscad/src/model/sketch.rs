@@ -1,5 +1,17 @@
 use super::*;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FaceAttachment {
+    pub target: String,
+    pub face: BoxFace,
+}
+
+impl FaceAttachment {
+    pub fn source(&self) -> String {
+        format!("{}.face({:?})", self.target, self.face.name())
+    }
+}
+
 #[derive(Debug)]
 pub struct Sketch {
     pub item: Item,
@@ -12,6 +24,8 @@ pub struct Sketch {
     pub container: Option<(Range<usize>, bool)>,
     pub origin: Option<[Range<usize>; 3]>,
     pub orientation: WorldPlane,
+    pub attachment: Option<FaceAttachment>,
+    pub attachment_span: Option<Range<usize>>,
 }
 
 #[derive(Debug)]
@@ -26,6 +40,7 @@ pub enum LineEnd {
 pub enum Drawing {
     Line {
         ends: [LineEnd; 2],
+        end_spans: [Range<usize>; 2],
         construction: bool,
     },
     Rectangle {
@@ -46,12 +61,15 @@ pub enum Drawing {
 }
 
 pub(super) fn read_sketch(
+    model: &Model,
     name: &str,
     rhs: Tokens<'_>,
     variables: &BTreeSet<&str>,
     declaration: Range<usize>,
     number: usize,
 ) -> Result<Sketch, String> {
+    let mut attachment = None;
+    let mut attachment_span = None;
     let (origin, orientation, entries, container, constraints, constraint_span) =
         if rhs.word(0) == "sketch" {
             let opts = options(rhs)?;
@@ -63,16 +81,27 @@ pub(super) fn read_sketch(
             }
             let (origin, orientation) = if let Some(plane) = opts.get("plane") {
                 if plane.word(0) != "plane" {
-                    return Err("Expected plane({ origin, directions })".into());
-                }
-                let plane = options(*plane)?;
-                if plane
-                    .keys()
-                    .any(|key| !matches!(*key, "origin" | "directions"))
-                {
-                    return Err("Unknown sketch plane property".into());
-                }
-                let orientation = WorldPlane::ALL
+                    let (target, face) = box_face::read_ref(*plane)?;
+                    if !model.by_binding(target).is_some_and(Feature::has_box_faces) {
+                        return Err(
+                            "An attached sketch needs a named face of an earlier box step".into(),
+                        );
+                    }
+                    attachment = Some(FaceAttachment {
+                        target: target.into(),
+                        face,
+                    });
+                    attachment_span = Some(plane.span());
+                    (None, SketchPlane::from_face(face, [0.; 3]).orientation)
+                } else {
+                    let plane = options(*plane)?;
+                    if plane
+                        .keys()
+                        .any(|key| !matches!(*key, "origin" | "directions"))
+                    {
+                        return Err("Unknown sketch plane property".into());
+                    }
+                    let orientation = WorldPlane::ALL
                     .into_iter()
                     .find(|basis| {
                         plane
@@ -82,11 +111,12 @@ pub(super) fn read_sketch(
                     .ok_or(
                         "Sketch directions must be XY_DIRECTIONS, XZ_DIRECTIONS, or YZ_DIRECTIONS",
                     )?;
-                let origin = read_vector::<3>(&plane, "origin")?;
-                for field in origin {
-                    field.validate(variables)?;
+                    let origin = read_vector::<3>(&plane, "origin")?;
+                    for field in origin {
+                        field.validate(variables)?;
+                    }
+                    (Some(origin.map(Tokens::span)), orientation)
                 }
-                (Some(origin.map(Tokens::span)), orientation)
             } else {
                 (None, WorldPlane::Xy)
             };
@@ -163,6 +193,8 @@ pub(super) fn read_sketch(
         container,
         origin,
         orientation,
+        attachment,
+        attachment_span,
     })
 }
 
@@ -234,7 +266,12 @@ fn read_drawing(rhs: Tokens<'_>, variables: &BTreeSet<&str>) -> Result<Drawing, 
             Some("true") => true,
             _ => return Err("Invalid construction value".into()),
         };
-        return Ok(Drawing::Line { ends, construction });
+        let end_spans = ["from", "to"].map(|key| opts[key].span());
+        return Ok(Drawing::Line {
+            ends,
+            end_spans,
+            construction,
+        });
     }
     let [x, y] = read_pair(&opts, "at")?;
     match rhs.word(0) {
@@ -329,6 +366,36 @@ fn read_drawing(rhs: Tokens<'_>, variables: &BTreeSet<&str>) -> Result<Drawing, 
 }
 
 impl Sketch {
+    pub(crate) fn world_translation(&self, model: &Model, source: &str) -> [String; 3] {
+        let Some(attachment) = &self.attachment else {
+            return self.translation(source).map(str::to_owned);
+        };
+        let b =
+            box_face::extents(model, source, &attachment.target).expect("parsed box attachment");
+        let (axis, sign) = attachment.face.orientation();
+        std::array::from_fn(|i| {
+            let [at, size] = [&b.at[i], &b.size[i]];
+            if i != axis {
+                format!("({at})+({size})/2")
+            } else if sign > 0 {
+                format!("({at})+({size})")
+            } else {
+                at.clone()
+            }
+        })
+    }
+
+    pub(crate) fn basis(&self, origin: [f64; 3]) -> SketchPlane {
+        self.attachment.as_ref().map_or(
+            SketchPlane {
+                origin,
+                orientation: self.orientation,
+                reversed: false,
+            },
+            |a| SketchPlane::from_face(a.face, origin),
+        )
+    }
+
     pub fn single_profile(&self) -> Option<usize> {
         if !self.constraints.is_empty() {
             return None;

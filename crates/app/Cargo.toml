@@ -10,9 +10,12 @@ bytemuck = "1"
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-gpu.workspace = true
 rune-kit-core = { workspace = true, features = ["shell-layout", "menu"] }
+same-file = "1"
 scadence-language.workspace = true
+scadence-movie-encoder = { path = "../movie-encoder" }
 scadence-openscad.workspace = true
 scadence-viewport.workspace = true
 scadence-workspace.workspace = true
 tempfile = "3"
+zip = { version = "9", default-features = false }
 

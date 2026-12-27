@@ -167,8 +167,9 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
     .build(kit)
     .key("preview-fit");
     let model = tab.document.is_model();
+    let history_error = tab.preview.has_history_error();
     let history = model.then(|| {
-        IconButton::from_el_with(|ink| {
+        IconButton::from_el_with(move |ink| {
             let path = (0..=24)
                 .map(|i| {
                     let a = i as f32 * std::f32::consts::TAU / 24.0;
@@ -180,9 +181,24 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
                 1.4,
                 ink,
             );
+            let shape = if history_error {
+                let badge = (0..=16)
+                    .map(|i| {
+                        let a = i as f32 * std::f32::consts::TAU / 16.;
+                        [15.2 + a.cos() * 3., 2.8 + a.sin() * 3.]
+                    })
+                    .collect::<Vec<_>>();
+                shape.fill(badge, rune::Color::srgb(0xef4444))
+            } else {
+                shape
+            };
             canvas(shape).size(18.0, 18.0).inert()
         })
-        .label("History")
+        .label(if history_error {
+            "History · Model error"
+        } else {
+            "History"
+        })
         .expanded(tab.model_ui.history)
         .side(34.0)
         .on_press(move |state: &mut State| {

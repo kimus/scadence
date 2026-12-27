@@ -96,7 +96,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert absent(cancelled, "model-extrude-distance") and absent(cancelled, "model-item-body")
     assert model.read_text() == source
 
-    added = run(tmp, "add", draft_steps + enter_value(1.6, "4") + [menu(2.45, "file-save")], 2.95)
+    added = run(tmp, "add", draft_steps + enter_value(1.6, "4")
+                + [tap(2.45, "history-body-body_1"), menu(2.73, "file-save")], 3.22)
     added_source = model.read_text()
     assert 'const body_1 = extrude(plate.face("right"), { distance: 4 });' in added_source
     assert added_source.index("const body_1") < added_source.index("view(")
@@ -134,7 +135,7 @@ with tempfile.TemporaryDirectory() as directory:
     model.write_text(source)
     mixed = run(tmp, "mixed", pick + [dict(t=1.2, hold="shift"), click(1.32, top), dict(t=1.5, hold="")], 1.9)
     assert element(mixed, "model-solid-selection")["text"] == "2 faces"
-    assert absent(mixed, "model-extrude")
+    assert element(mixed, "model-extrude") and element(mixed, "model-extrude-arrow")
 
     rectangular = source.replace("const plate = box({ size: [width, 10, 5] });",
                                  "const outline = rectangle({ at: [0,0], size: [width,10] });\n"

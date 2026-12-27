@@ -36,6 +36,13 @@ impl Document {
         }
     }
 
+    pub(super) fn replay_snapshot(text: &str, path: Option<PathBuf>) -> Self {
+        Self {
+            untitled_model: path.is_none(),
+            ..Self::new(text, path)
+        }
+    }
+
     pub fn new_model() -> Self {
         Self {
             untitled_model: true,

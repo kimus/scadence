@@ -125,10 +125,42 @@ when you exit sketching.
 When drawing a **Line**, hover a marker to see its type, then click to snap.
 Linked points follow their source geometry; a crossing marked **Intersection
 (fixed)** is stored as a coordinate because its edge pair crosses more than
-once. **Snap to Guides** is off by default. Turn it on to snap to short
-purple straight-edge extensions, even with the geometry magnet or Grid off.
-Guides save exact coordinates, not links. Turn off all three for free placement
-without changing existing links.
+once.
+
+**Snap to Guides** is off by default. With a drawing tool armed, briefly hover
+over a straight edge, endpoint, or midpoint until a purple diamond marks the
+reference. An edge gives you a temporary extension; a point gives you horizontal
+and vertical alignments in the sketch plane. Pick up a second reference to snap
+where two guides cross. Two picked-up points also give you a guide through both
+points at their exact angle. Guides have no distance limit: when you approach one,
+its dark purple stroke extends to the viewport boundary.
+
+Near a crossing, a guide snaps exactly where it meets another guide or a
+sketch line and shows an **Intersection** tooltip. Existing snap dots take priority; otherwise crossings win over
+sliding along an edge or guide. Grid snap is the fallback. The three toggles
+are independent. Placing a point, pressing **Esc**, switching tools or sketches,
+or turning guides off clears the references. Only the exact point coordinates
+are saved—not guide lines, links, or constraints. Unlike an editing tool, guides
+never lengthen or cut a sketch line.
+
+## Trim and Extend
+
+With a sketch open, press **T** for **Trim**, or choose **Extend** in the Sketch
+toolbar. Hover the part of a line you want to trim, or hover near the end you
+want to extend. The viewport highlights what will be removed or added. Click
+to make the edit; each click is one undo step. **Esc** clears the preview.
+
+Trim cuts at real crossings. Clicking between two crossings removes the middle
+and leaves both outer pieces. Extend stops at the first real boundary forward
+from the chosen end. Both tools edit standalone straight lines. Rectangles and
+slots can stop an edit, but stay intact. Temporary guides and construction
+lines are not boundaries.
+
+Changed endpoints are saved as exact coordinates and do not follow the boundary
+if it moves later. Scadence warns before replacing an endpoint expression or
+link, and refuses edits that could redirect existing links or change a sketch
+already used by an extrusion. Remove any constraint on the line before using
+Trim or Extend on it.
 
 ## Constrained sketches
 
@@ -223,9 +255,12 @@ cuts. Click any top outside edge and choose **Select Outer Rim**, then
 choose **Chamfer** or **Fillet**. Treating the outside rim leaves
 the lower rim and slot openings unchanged. To treat one through-slot, click
 a top lip edge, choose **Select Slot Rim**, then choose **Chamfer** or
-**Fillet**. This follows the slot cutter and its pattern instance, without
-changing neighboring slots or the back opening. To treat just one rounded
-end of a slot, select its curve and choose **Chamfer** or **Fillet** directly.
+**Fillet**. This works for a Subtract cutter (including a pattern instance)
+or a complete Slot drawn as a hole in an XY sketch and extruded with the
+part. You can treat the inside lip after chamfering the outside edges.
+The treatment follows its source references without changing neighboring slots
+or the back opening. To treat just one rounded end, select its curve and choose
+**Chamfer** or **Fillet** directly.
 The cut stops where that end meets the straight sides. Arbitrary Boolean
 edges aren't treatment targets yet. The four original straight
 top seams of a rounded blank are an exception: select just one to use
@@ -233,19 +268,38 @@ top seams of a rounded blank are an exception: select just one to use
 planes and reports a broken reference if a cut interrupts the seam.
 Straight cap edges on a convex sketch extrusion, including diagonal edges
 that survive **Subtract**, also offer both tools. History keeps the cap and
-the named sketch boundary as the two face references. A straight edge
-created by a rectangular through-cut also works: select one lip edge to
+the named sketch boundary as the two face references. A right-angle outside
+corner between two straight sketch walls supports both tools, including when a
+top bevel has shortened the corner. A straight edge created by a rectangular
+through-cut also works: select one lip edge to
 Fillet or Chamfer it. The edit follows the panel cap and the named side
 of its cutter. **Shift-click** supported straight seams to treat them in
 one operation. A circular through-hole cut by a cylinder supports either
 treatment on its top rim. **Select All Slot Rims** selects the intact slot
 openings on one body; the amount applies to all of them in one History step.
 
+A complete convex rim on an axis-aligned outer face also supports both tools,
+including the outside rim of a raised slot. **Shift-click** its edges, or use
+**Select Outer Rim** or **Select Inner Rim** when the loop is unambiguous. The
+step follows the named face and its actual contour as dimensions change. The
+wall must stay perpendicular through the setback, and the offset must not
+collapse the rim or cross another opening. For a face with multiple holes, use
+supported named opening references rather than an unnamed inner rim.
+
 On supported edge selections, drag the two-way handle **outward to Fillet**
-or **inward to Chamfer**. Crossing zero changes the operation. **Enter**
-applies the current valid preview, and **Esc** cancels. Click a face made
-by a treatment and choose **Edit Fillet** or **Edit Chamfer** to update
-that exact step, even if another treatment followed it. When a face can't
+or **inward to Chamfer**. Crossing zero changes the operation. While a box-edge
+or straight-seam treatment is open, click compatible edges on the same body
+to add or remove them without applying. The preview stays neutral and the
+selected edges remain highlighted. **Enter**
+applies the current valid preview, and **Esc** cancels. Click a treated face to
+highlight all visible faces made by that step. Drag the handle on the picked
+face to adjust the existing radius or distance, or choose **Edit Fillet** or
+**Edit Chamfer** to type an amount. Edit expression-driven amounts in History.
+This works even if another finish followed it. Clicking directly on a boundary
+still picks the edge. Choose **Move Face**
+separately to resize the underlying shape when the target is unambiguous. On a
+supported slot treatment, it uses the straight wall or rounded end you picked.
+When a face can't
 be tied to one step, use **History**. Selecting the whole body still offers
 **Edit Latest Fillet/Chamfer** when its most recent step is a treatment.
 
@@ -254,17 +308,46 @@ be tied to one step, use **History**. Selecting the whole body still offers
 On solids, hover to see a planar face's cyan perimeter. Click to select that
 face, or double-click to select its whole body. Cyan marks both hover and selection. **Shift-click** toggles a face;
 **Shift-double-click** adds the body to the current selection. These gestures
-only change selection, not the model.
+only change selection, not the model. Shift-click compatible faces on the
+same body to move or extrude them together. Their draft shares one signed
+distance and commits as one undoable edit.
 
-Select any full face of a rectangular solid (created by Box or by extruding
+### Move Face
+
+Drag a supported flat face or round handle to resize the underlying shape.
+**Move Face** rebuilds the chamfers and fillets on the new boundaries at their
+original sizes. Try the [finished slotted block](../examples/move-face-block.scadence):
+raising the top carries both bevels with it, while widening the block moves only
+the outer sides and leaves the slot unchanged.
+
+A single drag keeps the opposite side fixed. Selecting both opposing sides
+moves them by the same amount and keeps their center fixed. A rounded slot end
+changes the slot's length without changing its width; dragging a straight
+slot wall changes the width and rebuilds the tangent ends. Pulling an inner
+wall into the opening narrows or shortens it. Rounded rectangles keep their
+corner radii; if a rounded patch offers more than one axis, choose one of the
+**Move Face · X/Y/Z** actions. Invalid moves stay open and explain what failed.
+
+The driving sketch's dimensions and expressions stay unchanged. A standalone
+sketch attached to a moved face of the current box follows that face without
+stretching; historical or already-consumed sketch references aren't redirected.
+
+### Extrude Face
+
+Choose **Extrude Face** explicitly when you want to extend the finished surface
+and leave the existing finish in place. Select any full face of a rectangular solid (created by Box or by extruding
 a rectangle), a supported cap, or a straight side wall of a convex sketch
 extrusion. The wall can be diagonal and can come from an XY, XZ, or YZ
 sketch. Its adjoining straight edges meet the repositioned wall; a move
 that would collapse or cross the outline is rejected.
-**Extrude** pulls it outward with a positive distance or pushes it inward
+**Extrude Face** pulls it outward with a positive distance or pushes it inward
 with a negative distance. It resizes the selected body, keeps its item ID,
 and must leave some thickness. The saved face follows the box or sketch
-profile. Unsupported faces show a hint without changing the model.
+profile. On a finished XY sketch extrusion, pulling an axis-aligned outer
+face extends its actual outline, including any openings in that face. Existing
+chamfers or fillets stay where they were; pushing the face trims the finished
+body. Use **Move Face** to resize instead. Unsupported faces show a hint
+without changing the model.
 
 When the resized body overlaps exactly one other visible body, choose
 **New Body** (keep the bodies separate), **Union** (default), **Intersect**,
@@ -272,6 +355,21 @@ or **Subtract**. Subtract cuts the resized body without changing its neighbor.
 Touching faces alone don't count, and multiple overlaps leave the resize
 separate. Sketch-region Extrude still uses a positive distance and creates
 a new body.
+
+## Recover a failed History step
+
+A red dot on **History** signals a model error. Open it to see which step
+failed and which steps it blocked. If the body had already rendered, its
+last good geometry remains visible, marked **stale** and unavailable for
+new face or edge picks. Use **Retry Preview** to render again without saving
+or editing the file; the warning clears when the model renders successfully.
+
+For a failed **Chamfer** or **Fillet**, open the row and choose **Suppress**
+to pass through its input and keep the step for later. **Resume** tries the
+original treatment again. **Remove Step** deletes a treatment only when
+no later operation directly references its result. Both changes are undoable.
+If a saved edge no longer exists, fix the upstream geometry or, after removing
+the failed terminal treatment, reselect the intended edges and apply it again.
 
 ## Source format and item settings
 

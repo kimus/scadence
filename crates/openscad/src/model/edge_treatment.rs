@@ -180,6 +180,7 @@ pub(super) fn read(
         if options.len() != 2 {
             return Err("Choose either edges, rim, or rims".into());
         }
+        let mut planar = None;
         let openings = if let Some(rim) = options.get("rim") {
             if rim.text() == "\"top\"" {
                 if top_rim_blank(model, feature).is_none() {
@@ -187,6 +188,24 @@ pub(super) fn read(
                         "{label} needs the complete top outer rim of a rounded box or its Subtract result"
                     ));
                 }
+                Vec::new()
+            } else if let Ok(properties) = rim.options()
+                && properties.contains_key("face")
+            {
+                let read = |key| {
+                    properties
+                        .get(key)
+                        .and_then(|value| serde_json::from_str::<String>(value.text()).ok())
+                };
+                let face = read("face")
+                    .and_then(|name| BoxFace::from_name(&name))
+                    .ok_or("Expected a named planar rim face")?;
+                let inner = match (properties.len(), read("loop").as_deref()) {
+                    (2, Some("outer")) => false,
+                    (2, Some("inner")) => true,
+                    _ => return Err("Planar rim needs loop: \"outer\" or \"inner\"".into()),
+                };
+                planar = Some(PlanarRim { face, inner });
                 Vec::new()
             } else {
                 vec![rim::slots::read_slot(*rim)?]
@@ -203,12 +222,29 @@ pub(super) fn read(
         };
         let cuts = rim::slots::available_cuts(model, feature);
         for (i, opening) in openings.iter().enumerate() {
-            if !cuts.iter().any(|(cut, _)| cut.binding == opening.cut) {
-                return Err("Each opening rim must reference a Subtract step on this body".into());
+            use rim::slots::SlotOrigin;
+            match &opening.origin {
+                SlotOrigin::Cut { binding, .. }
+                    if !cuts.iter().any(|(cut, _)| &cut.binding == binding) =>
+                {
+                    return Err(
+                        "Each cutter rim must reference a Subtract step on this body".into(),
+                    );
+                }
+                SlotOrigin::Sketch { extrusion, .. }
+                    if !straight_seam::sketch_ancestor(model, feature).is_some_and(|step| {
+                        &step.binding == extrusion
+                            && matches!(step.geometry, Geometry::Extrude { .. })
+                    }) =>
+                {
+                    return Err(
+                        "Each sketch slot rim must reference an Extrude step on this body".into(),
+                    );
+                }
+                _ => {}
             }
             if openings[..i].iter().any(|other| {
-                other.cut == opening.cut
-                    && other.index == opening.index
+                other.origin == opening.origin
                     && (other.end == opening.end || other.end.is_none() || opening.end.is_none())
             }) {
                 return Err("Two selections reference the same opening edge".into());
@@ -225,6 +261,7 @@ pub(super) fn read(
                 target: target.into(),
                 amount: amount.span(),
                 openings,
+                planar,
             },
         });
         return Ok(());
@@ -288,6 +325,21 @@ pub(super) fn read(
 fn read_seam(model: &Model, feature: &Feature, seam: Tokens<'_>) -> Result<SeamRef, String> {
     let form = "A seam needs two supported face references";
     let sides = seam.list("[", "]")?;
+    if let [tag, first, second] = sides.as_slice()
+        && tag.text() == "\"corner\""
+    {
+        if straight_seam::sketch_ancestor(model, feature).is_none() {
+            return Err(form.into());
+        }
+        let wall =
+            |value: &Tokens<'_>| serde_json::from_str::<WallRef>(value.text()).map_err(|_| form);
+        let mut walls = [wall(first)?, wall(second)?];
+        walls.sort();
+        if walls[0] == walls[1] {
+            return Err("A corner needs two distinct sketch walls".into());
+        }
+        return Ok(SeamRef::SketchCorner { walls });
+    }
     let [cap, wall] = sides.as_slice() else {
         return Err(form.into());
     };

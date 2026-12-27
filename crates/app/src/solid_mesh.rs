@@ -40,6 +40,41 @@ pub struct Patch {
     pub vertices: Range<u32>,
     pub edges: Range<u32>,
     pub selectable: bool,
+    pub treatment: TreatmentPick,
+    pub rim: bool,
+    pub rim_slot_handle: Option<(String, scadence_openscad::model::SlotSide)>,
+}
+
+#[derive(Debug)]
+pub enum TreatmentPick {
+    Ordinary,
+    Step(String),
+    Ambiguous,
+}
+
+impl TreatmentPick {
+    pub fn is_treated(&self) -> bool {
+        !matches!(self, Self::Ordinary)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Witness {
+    Ordinary,
+    Step(usize, Option<(usize, scadence_openscad::model::SlotSide)>),
+    Ambiguous,
+}
+
+impl Witness {
+    fn join(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Ordinary, Self::Ordinary) => Self::Ordinary,
+            (Self::Step(a, left), Self::Step(b, right)) if a == b => {
+                Self::Step(a, if left == right { left } else { None })
+            }
+            _ => Self::Ambiguous,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +141,10 @@ impl Bounds {
             lo: std::array::from_fn(|i| self.lo[i].min(other.lo[i])),
             hi: std::array::from_fn(|i| self.hi[i].max(other.hi[i])),
         }
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        (0..3).all(|axis| self.lo[axis] <= other.hi[axis] && self.hi[axis] >= other.lo[axis])
     }
 
     fn hits(self, ray: Ray, nearest: f64) -> bool {
@@ -296,7 +335,18 @@ fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> b
 }
 
 impl Geometry {
-    pub fn new(mesh: &Mesh, filleted_box: bool) -> Self {
+    #[cfg(test)]
+    pub fn new(mesh: &Mesh, filleted_box: bool, finished_cap: bool) -> Self {
+        Self::with_treatments(mesh, filleted_box, finished_cap, &[], &[])
+    }
+
+    pub fn with_treatments(
+        mesh: &Mesh,
+        filleted_box: bool,
+        finished_cap: bool,
+        treatments: &[crate::render::TreatmentSurface],
+        slots: &[scadence_openscad::model::MoveSlot],
+    ) -> Self {
         let bounds = mesh
             .positions
             .iter()
@@ -378,6 +428,60 @@ impl Geometry {
                 }
             }
         }
+        // Track the source of each face without mistaking a triangulation band
+        // for its own treatment. Keep pre-existing analytic cylinders/corners
+        // separate; a named slot also retains each of its width/length handles.
+        let views: Vec<_> = treatments
+            .iter()
+            .map(|view| {
+                let slot = view.slot_drawing.as_ref().and_then(|drawing| {
+                    let mut matches = slots
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| &s.drawing == drawing);
+                    matches.next().filter(|_| matches.next().is_none())
+                });
+                (view, slot)
+            })
+            .collect();
+        let witnesses = if views.is_empty() {
+            Vec::new()
+        } else {
+            let roots: Vec<_> = (0..triangles.len())
+                .map(|i| root(&mut parents, i))
+                .collect();
+            let mut owners = BTreeMap::<usize, Witness>::new();
+            for (i, &triangle) in triangles.iter().enumerate() {
+                let mut hits = views.iter().enumerate().filter(|(_, (view, _))| {
+                    newly_formed(triangle, &view.before, &view.after, tolerance)
+                });
+                let source = match (hits.next(), hits.next()) {
+                    (None, _) => Witness::Ordinary,
+                    (Some((index, (_, slot))), None) => Witness::Step(
+                        index,
+                        slot.map(|(i, slot)| (i, rim_slot_side(slot, triangle))),
+                    ),
+                    _ => Witness::Ambiguous,
+                };
+                owners
+                    .entry(roots[i])
+                    .and_modify(|saved| *saved = saved.join(source))
+                    .or_insert(source);
+            }
+            let sources: Vec<_> = roots.iter().map(|i| owners[i]).collect();
+            for faces in adjacency.values() {
+                if let &[a, b] = faces.as_slice()
+                    && let Witness::Step(_, slot) = sources[a]
+                    && sources[a] == sources[b]
+                    && (slot.is_some() || !rounded[planar[a]] && !rounded[planar[b]])
+                    && dot(triangles[a].normal, triangles[b].normal) > 0.8
+                {
+                    let (u, v) = (root(&mut parents, a), root(&mut parents, b));
+                    parents[u.max(v)] = u.min(v);
+                }
+            }
+            sources
+        };
         let mut groups = BTreeMap::<usize, Vec<usize>>::new();
         for i in 0..triangles.len() {
             groups.entry(root(&mut parents, i)).or_default().push(i);
@@ -387,7 +491,24 @@ impl Geometry {
         let mut patches = vec![];
         let mut rounded_patches = vec![];
         for group in groups.into_values() {
-            rounded_patches.push(group.iter().any(|&i| rounded[planar[i]]));
+            let (treatment, rim, rim_slot_handle) = match witnesses
+                .get(group[0])
+                .copied()
+                .unwrap_or(Witness::Ordinary)
+            {
+                Witness::Ordinary => (TreatmentPick::Ordinary, false, None),
+                Witness::Ambiguous => (TreatmentPick::Ambiguous, false, None),
+                Witness::Step(index, slot) => {
+                    let view = &treatments[index];
+                    (
+                        TreatmentPick::Step(view.binding.clone()),
+                        view.rim,
+                        slot.map(|(i, side)| (slots[i].drawing.clone(), side)),
+                    )
+                }
+            };
+            rounded_patches
+                .push(treatment.is_treated() || group.iter().any(|&i| rounded[planar[i]]));
             for &i in &group {
                 triangle_patch[i] = Some(patches.len());
             }
@@ -397,6 +518,9 @@ impl Geometry {
                 vertices: first..(order.len() * 3) as u32,
                 edges: 0..0,
                 selectable: true,
+                treatment,
+                rim,
+                rim_slot_handle,
             });
         }
         let mut edges = Vec::new();
@@ -453,9 +577,15 @@ impl Geometry {
             let first = edges.len() as u32;
             if round {
                 patch.selectable = true;
-            } else if filleted_box {
+            } else if filleted_box || finished_cap {
                 let triangle = triangles[order[patch.vertices.start as usize / 3]];
-                patch.selectable = on_box_plane(triangle, bounds, tolerance);
+                let exterior_plane = on_box_plane(triangle, bounds, tolerance);
+                if filleted_box {
+                    patch.selectable = exterior_plane;
+                } else if exterior_plane {
+                    // An outer planar face remains selectable at a shallow fillet tangent.
+                    patch.selectable = true;
+                }
             }
             patch.selectable &= !boundary.is_empty();
             if patch.selectable {
@@ -490,14 +620,28 @@ impl Geometry {
         &self,
         seams: &std::collections::BTreeSet<usize>,
     ) -> Option<std::collections::BTreeSet<usize>> {
-        let top = self.bounds?.hi[2];
+        self.rim_from_on(BoxFace::Top, seams)
+    }
+
+    pub fn rim_from_on(
+        &self,
+        face: BoxFace,
+        seams: &std::collections::BTreeSet<usize>,
+    ) -> Option<std::collections::BTreeSet<usize>> {
+        let bounds = self.bounds?;
+        let (axis, sign) = face.orientation();
+        let plane = if sign < 0 {
+            bounds.lo[axis]
+        } else {
+            bounds.hi[axis]
+        };
         let first = *seams.first()?;
         let mut incident = BTreeMap::<_, Vec<usize>>::new();
         let top_points = |i: usize| {
             let segment = self.edges[i].segment;
             segment
                 .iter()
-                .all(|p| (f64::from(p[2]) - top).abs() <= self.tolerance)
+                .all(|p| (f64::from(p[axis]) - plane).abs() <= self.tolerance)
                 .then(|| segment.map(vertex_key))
         };
         let mut start = None;
@@ -527,6 +671,53 @@ impl Geometry {
             }
         }
         seams.is_subset(&rim).then_some(rim)
+    }
+
+    pub(crate) fn planar_rim_edges(
+        &self,
+        mesh: &Mesh,
+        reference: scadence_openscad::model::PlanarRim,
+    ) -> Option<Vec<Vec<Segment>>> {
+        let bounds = self.bounds?;
+        let (axis, sign) = reference.face.orientation();
+        let plane = if sign < 0 {
+            bounds.lo[axis]
+        } else {
+            bounds.hi[axis]
+        };
+        let mut candidates: std::collections::BTreeSet<_> = self
+            .seam_ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                self.edges[*index]
+                    .segment
+                    .iter()
+                    .all(|p| (f64::from(p[axis]) - plane).abs() <= self.tolerance)
+            })
+            .map(|(_, &id)| id)
+            .collect();
+        while let Some(seed) = candidates.pop_first() {
+            let Some(seams) =
+                self.rim_from_on(reference.face, &std::collections::BTreeSet::from([seed]))
+            else {
+                continue;
+            };
+            candidates.retain(|id| !seams.contains(id));
+            if reference.matches(mesh, &self.seam_segments(&seams).0) {
+                let mut groups = BTreeMap::<_, Vec<Segment>>::new();
+                for (index, &id) in self.seam_ids.iter().enumerate() {
+                    if seams.contains(&id) {
+                        groups
+                            .entry(id)
+                            .or_default()
+                            .push(self.edges[index].segment);
+                    }
+                }
+                return Some(groups.into_values().collect());
+            }
+        }
+        None
     }
 
     pub fn matches_straight_seam(
@@ -575,6 +766,19 @@ impl Geometry {
             .filter_map(|(id, yes)| yes.then_some(id))
             .collect();
         (self.top_rim_from(&matches)? == matches).then_some(matches)
+    }
+
+    pub(crate) fn opening_segments(
+        &self,
+        slot: &scadence_openscad::model::SlotRim,
+        end: Option<scadence_openscad::model::SlotEnd>,
+    ) -> Vec<Segment> {
+        let range = self.feature_edges.clone();
+        self.edges[range.start as usize..range.end as usize]
+            .iter()
+            .map(|edge| edge.segment)
+            .filter(|edge| slot.contains_edge(end, edge.map(|p| p.map(f64::from)), self.tolerance))
+            .collect()
     }
 
     pub fn seam_segments(
@@ -719,7 +923,7 @@ impl Geometry {
 
     /// Call only for a body whose source describes an axis-aligned box.
     pub fn named_box_face(&self, index: usize) -> Option<NamedFace> {
-        self.named_face(index, false)
+        self.named_face(index, false, false)
     }
 
     pub fn is_box(&self) -> bool {
@@ -729,10 +933,15 @@ impl Geometry {
 
     /// The chosen patch must be the whole cap, not one island of a disconnected extrusion.
     pub fn named_extrusion_cap(&self, index: usize) -> Option<NamedFace> {
-        self.named_face(index, true)
+        self.named_face(index, true, false)
     }
 
-    fn named_face(&self, index: usize, cap: bool) -> Option<NamedFace> {
+    /// Finishing can inset any outer face from the full body bounds.
+    pub fn named_finished_face(&self, index: usize) -> Option<NamedFace> {
+        self.named_face(index, true, true)
+    }
+
+    fn named_face(&self, index: usize, cap: bool, allow_inset: bool) -> Option<NamedFace> {
         let patch = self.patches.get(index).filter(|p| p.selectable)?;
         let triangles =
             &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
@@ -740,17 +949,7 @@ impl Geometry {
         let face = BoxFace::ALL
             .into_iter()
             .find(|f| dot(normal, f.normal().map(f64::from)) > 1. - 1e-8)?;
-        if cap
-            && (!matches!(face, BoxFace::Top | BoxFace::Bottom)
-                || self.patches.iter().enumerate().any(|(i, patch)| {
-                    i != index
-                        && patch.vertices.start < patch.vertices.end
-                        && dot(
-                            normal,
-                            self.triangles[self.order[patch.vertices.start as usize / 3]].normal,
-                        ) > 1. - 1e-8
-                }))
-        {
+        if cap && !allow_inset && !matches!(face, BoxFace::Top | BoxFace::Bottom) {
             return None;
         }
         let (axis, sign) = face.orientation();
@@ -769,16 +968,29 @@ impl Geometry {
             .map(f64::abs)
             .fold(1., f64::max))
             * 1e-6;
+        if cap
+            && self.patches.iter().enumerate().any(|(i, patch)| {
+                if i == index || patch.vertices.is_empty() {
+                    return false;
+                }
+                let triangle = self.triangles[self.order[patch.vertices.start as usize / 3]];
+                dot(normal, triangle.normal) > 1. - 1e-8
+                    && (!allow_inset || (triangle.points[0][axis] - plane).abs() <= tolerance)
+            })
+        {
+            return None;
+        }
         let bounds = triangles
             .iter()
             .map(|&i| self.triangles[i].bounds)
             .reduce(Bounds::include)?;
         if (bounds.lo[axis] - plane).abs() > tolerance
             || (bounds.hi[axis] - plane).abs() > tolerance
-            || [u, v].into_iter().any(|i| {
-                (bounds.lo[i] - body.lo[i]).abs() > tolerance
-                    || (bounds.hi[i] - body.hi[i]).abs() > tolerance
-            })
+            || (!allow_inset
+                && [u, v].into_iter().any(|i| {
+                    (bounds.lo[i] - body.lo[i]).abs() > tolerance
+                        || (bounds.hi[i] - body.hi[i]).abs() > tolerance
+                }))
         {
             return None;
         }
@@ -794,13 +1006,15 @@ impl Geometry {
         if area <= 0. || (!cap && (picked_area - area).abs() > area * 1e-5) {
             return None;
         }
-        let mut center = std::array::from_fn(|i| (body.lo[i] + body.hi[i]) * 0.5);
+        let center_bounds = if allow_inset { bounds } else { body };
+        let mut center = std::array::from_fn(|i| (center_bounds.lo[i] + center_bounds.hi[i]) * 0.5);
         center[axis] = plane;
         if cap {
-            let from = [center[0], center[1], center[2] + f64::from(sign)];
+            let mut from = center;
+            from[axis] += f64::from(sign);
             let ray = Ray {
                 origin: from,
-                direction: [0., 0., -f64::from(sign)],
+                direction: face.normal().map(|n| -f64::from(n)),
                 minimum: 0.,
             };
             if !self
@@ -818,45 +1032,137 @@ impl Geometry {
         })
     }
 
+    /// An outside blend can reach more than one extent. Only offer axes whose
+    /// exterior plane and outward normal are both witnessed on this patch.
+    pub fn rounded_extent_handles(&self, index: usize) -> Vec<NamedFace> {
+        let Some(patch) = self.patches.get(index).filter(|p| p.selectable) else {
+            return Vec::new();
+        };
+        let Some(body) = self.nodes.first().map(|n| n.bounds) else {
+            return Vec::new();
+        };
+        let tris = &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        let Some(bounds) = tris
+            .iter()
+            .map(|&i| self.triangles[i].bounds)
+            .reduce(Bounds::include)
+        else {
+            return Vec::new();
+        };
+        let tolerance = self.tolerance * 2.;
+        let center = std::array::from_fn(|i| (bounds.lo[i] + bounds.hi[i]) * 0.5);
+        BoxFace::ALL
+            .into_iter()
+            .filter_map(|face| {
+                let (axis, sign) = face.orientation();
+                let on_limit = if sign > 0 {
+                    (body.hi[axis] - bounds.hi[axis]).abs() <= tolerance
+                } else {
+                    (body.lo[axis] - bounds.lo[axis]).abs() <= tolerance
+                };
+                (on_limit
+                    && tris
+                        .iter()
+                        .any(|&i| self.triangles[i].normal[axis] * f64::from(sign) > 0.15))
+                .then_some(NamedFace {
+                    face,
+                    center,
+                    thickness: body.hi[axis] - body.lo[axis],
+                })
+            })
+            .collect()
+    }
+
+    pub fn treatment_patches<'a>(&'a self, binding: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.patches
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, patch)| {
+                matches!(&patch.treatment, TreatmentPick::Step(name) if name == binding)
+                    .then_some(i)
+            })
+    }
+
+    pub fn treatment_drag_axis(&self, patch: usize) -> Option<(Point, Point)> {
+        let patch = self.patches.get(patch)?;
+        let TreatmentPick::Step(_) = &patch.treatment else {
+            return None;
+        };
+        let triangles =
+            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+        let center = |i: usize| {
+            let [a, b, c] = self.triangles[i].points;
+            std::array::from_fn(|j| (a[j] + b[j] + c[j]) / 3.)
+        };
+        let mean = std::array::from_fn(|j| {
+            triangles.iter().map(|&i| center(i)[j]).sum::<f64>() / triangles.len() as f64
+        });
+        let &i = triangles.iter().min_by(|&&a, &&b| {
+            let a = sub(center(a), mean);
+            let b = sub(center(b), mean);
+            dot(a, a).total_cmp(&dot(b, b))
+        })?;
+        Some((center(i), self.triangles[i].normal.map(|n| -n)))
+    }
+
     pub fn hit(&self, ray: Ray, nearest: f64) -> Option<Hit> {
-        let (i, depth) = nearest_triangle(&self.triangles, &self.index, &self.nodes, ray, nearest)?;
+        let (i, depth) = nearest_triangle(
+            &self.triangles,
+            &self.index,
+            &self.nodes,
+            ray,
+            nearest,
+            None,
+        )?;
         Some(Hit {
             depth,
             patch: self.triangle_patch[i].filter(|&p| self.patches[p].selectable),
         })
     }
+}
 
-    pub fn face_created_by(
-        &self,
-        patch: usize,
-        before: &SurfaceProbe,
-        after: &SurfaceProbe,
-    ) -> bool {
-        let Some(patch) = self.patches.get(patch).filter(|p| p.selectable) else {
-            return false;
-        };
-        let triangles =
-            &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
-        !triangles.is_empty()
-            && triangles.len() <= 512
-            && triangles.iter().all(|&i| {
-                let triangle = self.triangles[i];
-                let [a, b, c] = triangle.points;
-                // Require interior witnesses across each triangle, not just one
-                // point where two unrelated coplanar faces might overlap.
-                (0..3).all(|corner| {
-                    let position = std::array::from_fn(|j| {
-                        0.2 * (a[j] + b[j] + c[j]) + 0.4 * triangle.points[corner][j]
-                    });
-                    let tolerance = self.tolerance.max(
-                        4. * f64::from(f32::EPSILON)
-                            * position.into_iter().map(f64::abs).fold(1., f64::max),
-                    );
-                    after.has_surface(position, triangle.normal, tolerance)
-                        && !before.has_surface(position, triangle.normal, tolerance)
-                })
-            })
+fn rim_slot_side(
+    slot: &scadence_openscad::model::MoveSlot,
+    triangle: Triangle,
+) -> scadence_openscad::model::SlotSide {
+    use scadence_openscad::model::SlotSide::*;
+    let center = std::array::from_fn(|i| triangle.points.iter().map(|p| p[i]).sum::<f64>() / 3.);
+    let point = slot.plane.local(center);
+    let [x, y] = std::array::from_fn(|i| point[i] - slot.center[i]);
+    let [u, v] = slot.axis;
+    let along = x * u + y * v;
+    if along < -slot.half {
+        Start
+    } else if along > slot.half {
+        End
+    } else if y * u - x * v > 0. {
+        Left
+    } else {
+        Right
     }
+}
+
+fn newly_formed(
+    triangle: Triangle,
+    before: &SurfaceProbe,
+    after: &SurfaceProbe,
+    tolerance: f64,
+) -> bool {
+    let [a, b, c] = triangle.points;
+    let changed = |p: Point| {
+        let tolerance = tolerance
+            .max(4. * f64::from(f32::EPSILON) * p.into_iter().map(f64::abs).fold(1., f64::max));
+        !before.has_surface(p, triangle.normal, tolerance)
+            && after.has_surface(p, triangle.normal, tolerance)
+    };
+    // A centroid is a cheap rejection; require interior witnesses across the
+    // triangle before assigning ownership to a treatment.
+    changed(std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.))
+        && (0..3).all(|corner| {
+            changed(std::array::from_fn(|j| {
+                0.2 * (a[j] + b[j] + c[j]) + 0.4 * triangle.points[corner][j]
+            }))
+        })
 }
 
 pub struct SurfaceProbe {
@@ -893,12 +1199,19 @@ impl SurfaceProbe {
             direction: n.map(|v| -v),
             minimum: 0.,
         };
+        let end: Point = std::array::from_fn(|i| p[i] - n[i] * tolerance);
+        // Enclose the short probe and pad its bounds for roundoff at the ends.
+        let bounds = Bounds {
+            lo: std::array::from_fn(|i| ray.origin[i].min(end[i]) - tolerance),
+            hi: std::array::from_fn(|i| ray.origin[i].max(end[i]) + tolerance),
+        };
         nearest_triangle(
             &self.triangles,
             &self.index,
             &self.nodes,
             ray,
             offset + tolerance,
+            Some(bounds),
         )
         .is_some_and(|(i, depth)| {
             (offset - depth).abs() <= tolerance && dot(self.triangles[i].normal, n) > 0.9999
@@ -912,6 +1225,7 @@ fn nearest_triangle(
     nodes: &[Node],
     ray: Ray,
     nearest: f64,
+    probe: Option<Bounds>,
 ) -> Option<(usize, f64)> {
     if nodes.is_empty() {
         return None;
@@ -924,7 +1238,7 @@ fn nearest_triangle(
     while count != 0 {
         count -= 1;
         let node = &nodes[pending[count]];
-        if !node.bounds.hits(ray, best) {
+        if !probe.map_or_else(|| node.bounds.hits(ray, best), |b| b.overlaps(node.bounds)) {
             continue;
         }
         if let Some([a, b]) = node.split {
@@ -934,7 +1248,9 @@ fn nearest_triangle(
             continue;
         }
         for &i in &index[node.range.clone()] {
-            if let Some(depth) = triangles[i].depth(ray)
+            let face = &triangles[i];
+            if probe.is_none_or(|b| b.overlaps(face.bounds))
+                && let Some(depth) = face.depth(ray)
                 && depth >= ray.minimum
                 && depth < best
             {
@@ -990,11 +1306,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_surface_probes_keep_nearby_faces_and_reject_misses() {
+        let mesh = scadence_openscad::render_buffer("translate([100,0,0]) cube([10,8,6]);", None)
+            .unwrap()
+            .mesh;
+        let probe = SurfaceProbe::new(&mesh);
+        let tolerance = 0.0001;
+        for (point, normal, hit) in [
+            ([105., 4., 6. + tolerance / 2.], [0., 0., 1.], true),
+            ([105., 4., -tolerance / 2.], [0., 0., -1.], true),
+            ([99., 4., 6.], [0., 0., 1.], false),
+            ([105., 4., 6. + 2. * tolerance], [0., 0., 1.], false),
+            ([105., 4., 6.], [0., 0., -1.], false),
+        ] {
+            assert_eq!(probe.has_surface(point, normal, tolerance), hit);
+        }
+    }
+
+    #[test]
+    fn treatment_witnesses_require_a_unique_owner() {
+        use scadence_openscad::model::SlotSide;
+        let end = Witness::Step(1, Some((0, SlotSide::End)));
+        let wall = Witness::Step(1, Some((0, SlotSide::Left)));
+        assert!(matches!(end.join(wall), Witness::Step(1, None)));
+        assert!(matches!(
+            end.join(Witness::Step(2, None)),
+            Witness::Ambiguous
+        ));
+        assert!(matches!(end.join(Witness::Ordinary), Witness::Ambiguous));
+    }
+
+    #[test]
     fn box_groups_face_triangles_without_diagonals() {
         let mesh = scadence_openscad::render_buffer("cube([10,8,6]);", None)
             .unwrap()
             .mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         assert_eq!(body.patches.len(), 6);
         assert_eq!(body.feature_edges.len(), 12);
         assert!(
@@ -1060,7 +1407,7 @@ mod tests {
         let result = scadence_openscad::render_model(source, None)
             .result
             .unwrap();
-        let body = Geometry::new(&result.bodies[0].1, false);
+        let body = Geometry::new(&result.bodies[0].1, false, false);
         let pick = |origin, direction| {
             body.hit(
                 Ray {
@@ -1087,7 +1434,7 @@ mod tests {
             "difference() { cube([40,20,10]); hull() for(x=[12,28]) translate([x,10,-1]) cylinder(r=4,h=12,$fn=32); }",
             None,
         ).unwrap().mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         let pick = |origin, direction| {
             // Rays start inside the hole here, so ignore surfaces behind the origin.
             let (i, _) = body
@@ -1126,7 +1473,7 @@ mod tests {
         .unwrap()
         .bodies[0]
             .1;
-        let body = Geometry::new(mesh, true);
+        let body = Geometry::new(mesh, true, false);
         let pick = |origin, direction| {
             body.hit(
                 Ray {
@@ -1163,7 +1510,7 @@ mod tests {
             scadence_openscad::render_buffer("union(){cube(4);translate([10,0,0]) cube(4);}", None)
                 .unwrap()
                 .mesh;
-        let body = Geometry::new(&mesh, false);
+        let body = Geometry::new(&mesh, false, false);
         let hit = |x| {
             body.hit(
                 Ray {

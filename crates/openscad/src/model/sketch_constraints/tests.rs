@@ -79,12 +79,28 @@ fn conflict_blocks_dependents_but_not_unrelated_solids() {
     .unwrap();
     assert!(r.step_issues["profile"].message.contains("impossible"));
     assert!(r.step_issues["solid"].blocked);
-    assert_eq!(
-        r.constraint_blocked_bodies,
-        BTreeSet::from(["solid".into()])
-    );
+    assert_eq!(r.failed_bodies, BTreeSet::from(["solid".into()]));
     assert!(r.bodies.iter().any(|(id, _)| id == "other"));
     assert!(!r.bodies.iter().any(|(id, _)| id == "solid"));
+}
+
+#[test]
+fn conflicted_face_sketch_keeps_its_plane_for_repair() {
+    let source = r#"// scadence-model:1
+const blank = box({ at:[0,0,0], size:[20,20,4] });
+const profile = sketch({ plane:blank.face("top"), drawings:{
+    edge: line({from:[0,0],to:[4,0]}),
+}, constraints:{
+    width: length({refs:["edge"],value:4}),
+    impossible: length({refs:["edge"],value:8}),
+} });
+"#;
+    let rendered = render_model(source, None).result.unwrap();
+    assert!(rendered.step_issues.contains_key("profile"));
+    let outline = &rendered.outline[0];
+    assert_eq!(outline.host.as_deref(), Some("blank"));
+    assert_eq!(outline.plane.origin, [10., 10., 4.]);
+    assert!(outline.topology.is_none() && outline.open_lines.is_empty());
 }
 
 #[test]

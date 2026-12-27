@@ -3,6 +3,9 @@ use super::*;
 
 pub type Point = [f64; 2];
 pub type Boundary = Vec<Vec<[String; 3]>>;
+
+mod line_edit;
+pub use line_edit::{LineEdit, LineEditMode};
 const EPS: f64 = 1e-7;
 
 pub(super) fn read_selection(arg: Tokens<'_>) -> Result<Option<(Range<usize>, Boundary)>, String> {
@@ -164,6 +167,18 @@ impl Curve {
     }
 }
 
+fn line_circle_hits(p: Point, q: Point, center: Point, radius: f64) -> Option<[Point; 2]> {
+    let d = sub(q, p);
+    let e = mul(d, 1. / norm(d));
+    let foot = add(p, mul(e, dot(sub(center, p), e)));
+    let h2 = radius * radius - dot(sub(foot, center), sub(foot, center));
+    if h2 < -EPS {
+        return None;
+    }
+    let h = mul(e, h2.max(0.).sqrt());
+    Some([add(foot, h), sub(foot, h)])
+}
+
 fn intersections(a: &Curve, b: &Curve) -> Result<Vec<Point>, String> {
     let mut pts: Vec<Point> = match (a, b) {
         (Curve::Line(p, q), Curve::Line(u, v)) => {
@@ -190,16 +205,7 @@ fn intersections(a: &Curve, b: &Curve) -> Result<Vec<Point>, String> {
         }
         (Curve::Line(p, q), Curve::Arc { center, radius, .. })
         | (Curve::Arc { center, radius, .. }, Curve::Line(p, q)) => {
-            let d = sub(*q, *p);
-            let e = mul(d, 1. / norm(d));
-            let foot = add(*p, mul(e, dot(sub(*center, *p), e)));
-            let h2 = radius * radius - dot(sub(foot, *center), sub(foot, *center));
-            if h2 < -EPS {
-                vec![]
-            } else {
-                let h = h2.max(0.).sqrt();
-                vec![add(foot, mul(e, h)), sub(foot, mul(e, h))]
-            }
+            line_circle_hits(*p, *q, *center, *radius).map_or_else(Vec::new, Vec::from)
         }
         (
             Curve::Arc {
@@ -302,7 +308,6 @@ pub struct Topology {
 }
 
 pub(crate) struct SketchGeometry {
-    pub origin: [f64; 3],
     pub outlines: Vec<(bool, Vec<Point>)>,
     pub topology: Result<Topology, String>,
     pub constraints: Option<super::sketch_constraints::Report>,
@@ -313,9 +318,6 @@ pub(crate) fn geometry(
     source: &str,
     mut evaluate: impl FnMut(&[&str]) -> Result<Vec<f64>, String>,
 ) -> Result<SketchGeometry, String> {
-    let origin: [f64; 3] = evaluate(&sketch.translation(source))?
-        .try_into()
-        .map_err(|_| "Invalid sketch origin")?;
     let solved = super::sketch_constraints::solve(sketch, source, &mut evaluate)?;
     let mut edges = Vec::<Edge>::new();
     let mut centers = BTreeMap::<String, Point>::new();
@@ -329,7 +331,9 @@ pub(crate) fn geometry(
         };
         let (closed, construction, transform, center, curves): (_, _, _, _, Vec<(&str, Curve)>) =
             match drawing {
-                Drawing::Line { ends, construction } => {
+                Drawing::Line {
+                    ends, construction, ..
+                } => {
                     let mut point = |end: &LineEnd| -> Result<Point, String> {
                         match end {
                             LineEnd::Point(fields) => evaluate(&vals(fields))?
@@ -656,7 +660,6 @@ pub(crate) fn geometry(
     }
     edges.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(SketchGeometry {
-        origin,
         outlines,
         topology: Topology::build(edges, centers),
         constraints: solved.report,
@@ -953,6 +956,13 @@ impl Topology {
 
     pub fn snap_sites(&self) -> &[SnapSite] {
         &self.snaps
+    }
+
+    pub fn straight_edges(&self) -> impl Iterator<Item = (&str, [Point; 2])> + '_ {
+        self.edges.iter().filter_map(|edge| match edge.curve {
+            Curve::Line(a, b) => Some((edge.key.as_str(), [a, b])),
+            Curve::Arc { .. } => None,
+        })
     }
 
     pub fn snap(&self, point: Point, tolerance: f64) -> Option<(&str, f64, Point)> {

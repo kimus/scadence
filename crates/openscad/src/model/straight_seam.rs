@@ -11,6 +11,9 @@ pub enum SeamRef {
         cap: BoxFace,
         wall: WallRef,
     },
+    SketchCorner {
+        walls: [WallRef; 2],
+    },
     BooleanWall {
         cap: BoxFace,
         cut: String,
@@ -23,6 +26,7 @@ impl SeamRef {
         match self {
             Self::BoxSide(side) => format!("[\"top\", {:?}]", side.name()),
             Self::Sketch { cap, wall } => format!("[{:?}, {wall:?}]", cap.name()),
+            Self::SketchCorner { walls: [a, b] } => format!("[\"corner\", {a:?}, {b:?}]"),
             Self::BooleanWall { cap, cut, face } => format!(
                 "[{:?}, {{ cut: {cut}, face: {:?} }}]",
                 cap.name(),
@@ -35,6 +39,7 @@ impl SeamRef {
         match self {
             Self::BoxSide(side) => format!("Top · {}", side.name()),
             Self::Sketch { cap, wall } => format!("{} · {}", cap.name(), wall[0]),
+            Self::SketchCorner { walls: [a, b] } => format!("Corner · {} / {}", a[0], b[0]),
             Self::BooleanWall { cap, cut, face } => {
                 format!("{} · {cut} / {}", cap.name(), face.name())
             }
@@ -48,6 +53,9 @@ type Point = [f64; 3];
 pub struct StraightSeam {
     pub reference: SeamRef,
     pub ends: [Point; 2],
+    // A clipped outside corner still cuts through the bevel junction, not
+    // just to the end of its selected seam where that would leave a ledge.
+    pub(crate) cut_ends: Option<[Point; 2]>,
     pub inward: [Point; 2],
     pub limit: f64,
 }
@@ -188,6 +196,7 @@ pub(crate) fn rectangular_hole_candidates(
                     },
                     ends,
                     inward: [face.normal().map(f64::from), cap_inside],
+                    cut_ends: None,
                     limit: (top - bottom).abs().min(size[wall].min(size[along]) * 0.5),
                 });
             }
@@ -228,6 +237,7 @@ pub(crate) fn box_candidates([x, y, z, w, depth, h, radius]: [f64; 7]) -> Vec<St
                 reference: SeamRef::BoxSide(side),
                 ends,
                 inward: [side.normal().map(|n| -f64::from(n)), [0., 0., -1.]],
+                cut_ends: None,
                 limit: h.min(radius),
             }
         })
@@ -235,9 +245,9 @@ pub(crate) fn box_candidates([x, y, z, w, depth, h, radius]: [f64; 7]) -> Vec<St
 }
 
 impl StraightSeam {
-    /// Match the full interval shared by the two source-backed faces. A cut
-    /// that leaves only fragments must not redirect the edit to one of them.
-    pub(crate) fn survives(&self, mesh: &Mesh) -> bool {
+    /// Match the interval shared by the two source-backed faces. A cut
+    /// that leaves multiple fragments must not redirect the edit to one.
+    pub(crate) fn resolve_on_mesh(&mut self, mesh: &Mesh) -> bool {
         let [a, b] = self.ends;
         let along = sub(b, a);
         let length = dot(along, along).sqrt();
@@ -290,13 +300,27 @@ impl StraightSeam {
             .filter_map(|(range, faces)| (faces == 3).then_some(range))
             .collect();
         shared.sort_by(|x, y| x[0].total_cmp(&y[0]));
-        shared.first().is_some_and(|s| s[0].abs() <= tolerance)
-            && shared
-                .last()
-                .is_some_and(|s| (s[1] - length).abs() <= tolerance)
-            && shared
-                .windows(2)
-                .all(|p| (p[0][1] - p[1][0]).abs() <= tolerance)
+        let (Some(first), Some(last)) = (shared.first(), shared.last()) else {
+            return false;
+        };
+        if !shared
+            .windows(2)
+            .all(|p| (p[0][1] - p[1][0]).abs() <= tolerance)
+        {
+            return false;
+        }
+        if self.cut_ends.is_none() {
+            return first[0].abs() <= tolerance && (last[1] - length).abs() <= tolerance;
+        }
+        // A top/bottom treatment can trim a vertical corner. Require a single
+        // surviving run on the original pair of walls, not an arbitrary fragment.
+        if first[0] < -tolerance || last[1] > length + tolerance || last[1] - first[0] <= tolerance
+        {
+            return false;
+        }
+        self.ends = [first[0], last[1]]
+            .map(|t| std::array::from_fn(|i| a[i] + t.clamp(0., length) * axis[i]));
+        true
     }
 }
 
@@ -331,8 +355,8 @@ fn cutter(seam: &StraightSeam, distance: f64, kind: EdgeTreatment) -> String {
             profile.push([-e, distance]);
         }
     }
-    let points: Vec<_> = seam
-        .ends
+    let ends = seam.cut_ends.unwrap_or(seam.ends);
+    let points: Vec<_> = ends
         .into_iter()
         .flat_map(|end| {
             profile.iter().map(move |&[u, v]| {
@@ -351,7 +375,7 @@ fn cutter(seam: &StraightSeam, distance: f64, kind: EdgeTreatment) -> String {
         let j = (i + 1) % n;
         faces.push(vec![i, i + n, j + n, j]);
     }
-    if dot(cross(across, down), sub(seam.ends[1], seam.ends[0])) < 0. {
+    if dot(cross(across, down), sub(ends[1], ends[0])) < 0. {
         for face in &mut faces {
             face.reverse();
         }

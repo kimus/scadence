@@ -9,7 +9,8 @@ use crate::{State, files, preview::Projection, tabs::Tab};
 
 pub mod edge_treatment;
 pub mod extrude;
-mod linear_pattern;
+pub(crate) mod linear_pattern;
+pub use linear_pattern::confirm as confirm_linear_pattern;
 pub mod parameters;
 pub mod placement;
 pub mod sketch_faces;
@@ -23,9 +24,11 @@ pub struct ModelUi {
     solids_open: bool,
     pub snap_disabled: bool,
     grid_snap_disabled: bool,
+    guides_on: bool,
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
     pub filleted_bodies: BTreeSet<String>,
+    pub finished_cap_bodies: BTreeSet<String>,
     edge_treatment: Option<edge_treatment::Draft>,
     hidden_sketches: BTreeSet<String>,
     visibility_revision: Option<crate::document::Revision>,
@@ -207,13 +210,33 @@ fn visibility_button(tab: &Tab, item: &model::Item, key: &str, kit: &Kit) -> El 
     .key(format!("model-item-eye-{key}"))
 }
 
+fn displayed_model(tab: &Tab) -> Result<model::Model, String> {
+    let source = &tab.document.edit.text;
+    match tab.replay_boundary {
+        Some(end) => model::read_through(source, end),
+        None => model::read(source),
+    }
+}
+
+pub(crate) fn clear_replay_tools(tab: &mut Tab) {
+    tab.model_ui.workspace = Default::default();
+    tab.model_ui.extrude = None;
+    tab.model_ui.pattern = None;
+    tab.model_ui.edge_treatment = None;
+}
+
+pub(super) fn sync_replay_visibility(tab: &mut Tab) {
+    tab.model_ui.visibility_revision = None;
+    sync_visibility(tab);
+}
+
 pub fn sync_visibility(tab: &mut Tab) -> bool {
     let revision = tab.document.revision();
     if tab.model_ui.visibility_revision == Some(revision) {
         return false;
     }
     tab.model_ui.visibility_revision = Some(revision);
-    let Ok(model) = model::read(&tab.document.edit.text) else {
+    let Ok(model) = displayed_model(tab) else {
         return false;
     };
     let sketches = model
@@ -239,6 +262,11 @@ pub fn sync_visibility(tab: &mut Tab) -> bool {
             )
         })
         .map(|feature| feature.body.id.clone())
+        .collect();
+    tab.model_ui.finished_cap_bodies = model
+        .bodies()
+        .filter(|f| f.uses_finished_cap(&model))
+        .map(|f| f.body.id.clone())
         .collect();
     let bodies = model
         .features
@@ -435,6 +463,8 @@ pub fn cancel_tools(tab: &mut Tab) -> bool {
 enum Glyph {
     Box,
     Line,
+    Trim,
+    Extend,
     Slot,
     Pattern,
     Face,
@@ -513,6 +543,16 @@ fn action(label: impl Into<String>, glyph: Glyph) -> RailAction {
                 &[[3., 13.], [13., 3.]],
                 &[[2., 13.], [4., 13.]],
                 &[[12., 3.], [14., 3.]],
+            ],
+            Glyph::Trim => &[
+                &[[2., 11.], [8., 11.]],
+                &[[11., 11.], [14., 11.]],
+                &[[11., 3.], [5., 14.]],
+            ],
+            Glyph::Extend => &[
+                &[[2., 8.], [12., 8.]],
+                &[[9., 5.], [12., 8.], [9., 11.]],
+                &[[14., 3.], [14., 13.]],
             ],
             Glyph::Slot => &[&[
                 [4., 5.],
@@ -611,6 +651,69 @@ pub fn selection_badge(tab: &Tab, kit: &Kit) -> Option<El> {
     )
 }
 
+fn tool_panel_position([x, y]: [f32; 2], [width, height]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
+    let left = if x + 19. + w <= width {
+        x + 19.
+    } else {
+        x - 19. - w
+    };
+    [
+        left.clamp(0., (width - w).max(0.)),
+        (y - 20.).clamp(0., (height - h).max(0.)),
+    ]
+}
+
+fn replay_click_tools(dock: El, kit: &Kit, click: &crate::movie_presentation::Click) -> El {
+    use crate::movie_presentation::Tool;
+    let button = |label: &str, glyph, key, selected| {
+        let mut item = action(label, glyph);
+        if selected && click.down() {
+            item.button = item
+                .button
+                .variant(rune_kit_core::IconButtonVariant::Contrast)
+                .pressed(true);
+        }
+        item.build(kit, key)
+            .children(selected.then(|| click.marker()))
+    };
+    let dock = dock
+        .child(button(
+            "Sketch",
+            Glyph::Face,
+            "model-sketch",
+            click.tool == Tool::Sketch,
+        ))
+        .child(button(
+            "Solids",
+            Glyph::Box,
+            "model-solids",
+            click.tool == Tool::Solids,
+        ));
+    let (label, glyph, key) = match click.tool {
+        Tool::Box => ("Box", Glyph::Box, "model-box"),
+        Tool::Extrude => ("Extrude", Glyph::Extrude, "model-extrude"),
+        Tool::Pattern => ("Linear Pattern", Glyph::Pattern, "model-linear-pattern"),
+        Tool::Split => ("Split", Glyph::Split, "model-split"),
+        Tool::MoveFace => ("Move Face", Glyph::Extrude, "model-move-face"),
+        Tool::Subtract => ("Subtract", Glyph::Subtract, "model-subtract"),
+        Tool::Intersect => ("Intersect", Glyph::Intersect, "model-intersect"),
+        Tool::Cutter => (
+            click.label.as_deref().unwrap_or("Cutter"),
+            Glyph::Box,
+            "movie-cutter",
+        ),
+        Tool::Chamfer => ("Chamfer", Glyph::Chamfer, "model-chamfer"),
+        Tool::Fillet => ("Fillet", Glyph::Fillet, "model-fillet"),
+        _ => return dock,
+    };
+    dock.children((click.tool == Tool::Cutter).then(|| {
+        text("Choose a solid cutter")
+            .font(type_::BODY)
+            .color(kit.c.text_muted)
+    }))
+    .child(button(label, glyph, key, true))
+}
+
 fn tools(tab: &Tab, kit: &Kit) -> El {
     let id = tab.id;
     let rail = || {
@@ -621,6 +724,14 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             .key("model-action-rail")
     };
     let mut dock = rail();
+    if let Some(click) = tab
+        .movie_visual
+        .click
+        .as_ref()
+        .filter(|click| click.tool.sketch_key().is_none())
+    {
+        return replay_click_tools(dock, kit, click);
+    }
     if workspace::active(tab) {
         return dock.child(workspace::controls(tab, kit));
     }
@@ -634,8 +745,11 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock.child(linear_pattern::controls(tab, kit, draft));
     }
     if let Some(draft) = edge_treatment::current(tab) {
-        return dock
-            .child(edge_treatment::controls(tab, kit, draft).key("model-edge-treatment-controls"));
+        return dock.children(
+            edge_treatment::floating_axis(tab)
+                .is_none()
+                .then(|| edge_treatment::controls(tab, kit, draft)),
+        );
     }
     dock = dock.child(
         action("Sketch", Glyph::Face)
@@ -695,6 +809,8 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
     if let Some(rim) = rim.as_ref().filter(|rim| !rim.complete) {
         let (label, key) = if rim.slot.is_some() {
             ("Select Slot Rim", "model-select-slot-rim")
+        } else if rim.planar.is_some_and(|rim| rim.inner) {
+            ("Select Inner Rim", "model-select-inner-rim")
         } else {
             ("Select Outer Rim", "model-select-outer-rim")
         };
@@ -789,9 +905,60 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .build(kit, "model-extrude"),
         );
     }
-    if solid_selection::one_face_selected(tab) {
+    let mut resize_available = solid_selection::moveable_solid_faces(tab, &model, None).is_some();
+    if resize_available {
         dock = dock.child(
-            action("Extrude", Glyph::Extrude)
+            action("Move Face", Glyph::Extrude)
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    if let Some(tab) = state.tabs.get_mut(id)
+                        && let Err(error) = extrude::start_move(tab, tx)
+                    {
+                        tab.model_ui.extrude_face_hint = Some(error);
+                    }
+                })
+                .build(kit, "model-move-face"),
+        );
+    } else if solid_selection::one_face_selected(tab) {
+        for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if solid_selection::moveable_solid_faces(tab, &model, Some(axis)).is_some() {
+                resize_available = true;
+                dock = dock.child(
+                    action(format!("Move Face · {label}"), Glyph::Extrude)
+                        .on_press(move |state: &mut State, tx: &mut Tx| {
+                            if let Some(tab) = state.tabs.get_mut(id)
+                                && let Err(error) = extrude::start_move_on_axis(tab, Some(axis), tx)
+                            {
+                                tab.model_ui.extrude_face_hint = Some(error);
+                            }
+                        })
+                        .build(kit, &format!("model-move-face-{label}")),
+                );
+            }
+        }
+    }
+    use crate::solid_mesh::TreatmentPick;
+    let hint = match solid_selection::selected_treatment(tab) {
+        Some(TreatmentPick::Ambiguous) => {
+            Some("This face has no unique treatment. Choose a step in History.")
+        }
+        Some(TreatmentPick::Step(_)) if !resize_available => {
+            Some("This finish is editable, but its resize target is unavailable.")
+        }
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        dock = dock.child(
+            text(hint)
+                .font(type_::LABEL)
+                .color(kit.c.text_muted)
+                .max_w(190.)
+                .wrap()
+                .key("model-treatment-pick-hint"),
+        );
+    }
+    if solid_selection::face_selection(tab).is_some() {
+        dock = dock.child(
+            action("Extrude Face", Glyph::Extrude)
                 .on_press(move |state: &mut State, tx: &mut Tx| {
                     if let Some(tab) = state.tabs.get_mut(id)
                         && let Err(error) = extrude::start_solid(tab, tx)
@@ -829,9 +996,9 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             let seed = target.binding.clone();
             dock = dock.child(
                 action("Linear Pattern", Glyph::Pattern)
-                    .on_press(move |s: &mut State| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         if let Some(tab) = s.tabs.get_mut(id) {
-                            linear_pattern::start(tab, &seed);
+                            linear_pattern::start(tab, &seed, tx);
                         }
                     })
                     .build(kit, "model-linear-pattern"),
@@ -1046,7 +1213,8 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
     let ink = sketch_faces::INK;
     let mut shape = Shape::new();
     for outline in &tab.preview.outline {
-        if tab.model_ui.hidden_sketches.contains(&outline.id)
+        if (tab.movie_visual.focus || tab.model_ui.hidden_sketches.contains(&outline.id))
+            && tab.movie_visual.reveal.as_ref() != Some(&outline.id)
             && workspace::id(tab) != Some(outline.id.as_str())
         {
             continue;
@@ -1076,7 +1244,37 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
             );
         }
     }
-    shape = workspace::paint(tab, shape, projection);
+    if tab.replay_boundary.is_none() {
+        shape = workspace::paint(tab, shape, projection, [w, h]);
+    }
+    for path in &tab.movie_visual.strokes {
+        shape = shape.stroke(
+            path.iter().copied().map(project).collect::<Vec<_>>(),
+            2.2,
+            ink,
+        );
+    }
+    for path in &tab.movie_visual.highlights {
+        shape = shape.stroke(
+            path.iter().copied().map(project).collect::<Vec<_>>(),
+            3.,
+            sketch_faces::HIGHLIGHT_INK,
+        );
+    }
+    for &point in &tab.movie_visual.dots {
+        let [x, y] = project(point);
+        let ring = |radius: f32| {
+            (0..12)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 12.;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
+                })
+                .collect::<Vec<_>>()
+        };
+        shape = shape
+            .fill(ring(5.), rune::Color::srgb(0x171b22))
+            .fill(ring(3.4), sketch_faces::HIGHLIGHT_INK);
+    }
     shape = sketch_faces::paint(tab, shape, project);
     shape = placement::paint(tab, shape, projection);
     shape = extrude::paint(tab, shape, projection);
@@ -1123,7 +1321,8 @@ impl Field {
             Self::Distance(id) => match &model.by_binding(id)?.geometry {
                 model::Geometry::Extrude { distance, .. }
                 | model::Geometry::SolidExtrude { distance, .. }
-                | model::Geometry::WallMove { distance, .. } => Some(distance.clone()),
+                | model::Geometry::WallMove { distance, .. }
+                | model::Geometry::MoveFace { distance, .. } => Some(distance.clone()),
                 model::Geometry::EdgeTreatment { amount, .. }
                 | model::Geometry::SeamTreatment { amount, .. }
                 | model::Geometry::RimTreatment { amount, .. } => Some(amount.clone()),
@@ -1387,7 +1586,7 @@ fn group_glyph(open: bool, ink: rune::Color) -> El {
 fn items(tab: &Tab, kit: &Kit) -> El {
     let theme = tok::theme(true);
     let id = tab.id;
-    let parsed = model::read(&tab.document.edit.text);
+    let parsed = displayed_model(tab);
     let mut list = col().w_full().gap(1.0);
     for (kind, title, key) in [
         (ItemKind::Body, "Bodies", "body"),
@@ -1548,7 +1747,15 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
     let theme = tok::theme(true);
     let id = tab.id;
     let mut list = col().w_full().gap(7.0);
-    if let Ok(model) = model::read(&tab.document.edit.text) {
+    if tab.preview.has_history_error() {
+        list = list.child(
+            Button::new("Retry Preview")
+                .on_press(|state: &mut State, tx: &mut Tx| state.render.request(&state.tabs, tx))
+                .build(kit)
+                .key("history-retry-preview"),
+        );
+    }
+    if let Ok(model) = displayed_model(tab) {
         let mut steps = Vec::new();
         for (i, sketch) in model.sketches.iter().enumerate() {
             let binding = &sketch.item.id;
@@ -1564,6 +1771,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!("Sketch · {}", sketch.item.name),
+                tab.preview.step_issues.contains_key(binding),
                 kit,
             ));
             if open {
@@ -1618,22 +1826,19 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 let name = model
                     .by_binding(target)
                     .map_or(target.as_str(), |f| f.body.name.as_str());
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || results.clone().any(|f| {
                         tab.preview
                             .message
                             .contains(&format!("Split [{}]", f.binding))
-                    }) {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                    });
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-split-{binding}"),
                     open,
-                    &format!("{warning}Split · {name}"),
+                    &format!("Split · {name}"),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1683,7 +1888,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     }
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1699,22 +1904,18 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 if *removed {
                     continue;
                 }
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || tab
                         .preview
                         .message
-                        .contains(&format!("{} [{binding}]", op.label()))
-                {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                        .contains(&format!("{} [{binding}]", op.label()));
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-{}-{binding}", op.call()),
                     open,
-                    &format!("{warning}{} · {}", op.label(), feature.body.name),
+                    &format!("{} · {}", op.label(), feature.body.name),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1751,7 +1952,30 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                         );
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
+                }
+                steps.push((feature.declaration.start, step));
+                continue;
+            }
+
+            if matches!(feature.geometry, model::Geometry::Imported(_)) {
+                let mut step = col()
+                    .w_full()
+                    .gap(4.0)
+                    .key(format!("history-imported-{binding}"))
+                    .child(
+                        text(format!("Imported Geometry · {}", feature.body.name))
+                            .font(type_::BODY)
+                            .color(theme.text),
+                    )
+                    .child(
+                        text("Embedded mesh · no editable feature history")
+                            .font(type_::LABEL)
+                            .color(theme.text_secondary)
+                            .wrap(),
+                    );
+                if let Some(issue) = issue {
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1770,18 +1994,27 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!(
-                    "{}{} · {}",
-                    if issue.is_some() { "⚠ " } else { "" },
+                    "{} · {}{}",
                     feature.operation(),
-                    feature.body.name
+                    feature.body.name,
+                    if model.treatment_suppression(binding) == Some(true) {
+                        " (suppressed)"
+                    } else {
+                        ""
+                    }
                 ),
+                issue.is_some(),
                 kit,
             ));
             if open {
                 match &feature.geometry {
+                    model::Geometry::Imported(_) => {
+                        unreachable!("imported geometry has no editable fields")
+                    }
                     model::Geometry::Extrude { .. }
                     | model::Geometry::SolidExtrude { .. }
-                    | model::Geometry::WallMove { .. } => {
+                    | model::Geometry::WallMove { .. }
+                    | model::Geometry::MoveFace { .. } => {
                         let label = match &feature.geometry {
                             model::Geometry::SolidExtrude { face, .. } => {
                                 Some(format!("Face · {}", face.name()))
@@ -1789,6 +2022,13 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                             model::Geometry::WallMove { wall, .. } => {
                                 Some(format!("Wall · {}", wall[0]))
                             }
+                            model::Geometry::MoveFace { faces, .. } => Some(
+                                faces
+                                    .iter()
+                                    .map(model::MoveHandle::label)
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
                             _ => None,
                         };
                         if let Some(label) = label {
@@ -1823,14 +2063,25 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                                 kind.field(),
                             ));
                     }
-                    model::Geometry::RimTreatment { kind, openings, .. } => {
+                    model::Geometry::RimTreatment {
+                        kind,
+                        openings,
+                        planar,
+                        ..
+                    } => {
                         step = step
                             .child(
-                                text(match openings.as_slice() {
-                                    [] => "Top outer rim".into(),
-                                    [opening] if opening.end.is_some() => "Rounded slot end".into(),
-                                    [_] => "Top opening rim".into(),
-                                    many => format!("{} opening rims", many.len()),
+                                text(if let Some(planar) = planar {
+                                    planar.label()
+                                } else {
+                                    match openings.as_slice() {
+                                        [] => "Top outer rim".into(),
+                                        [opening] if opening.end.is_some() => {
+                                            "Rounded slot end".into()
+                                        }
+                                        [_] => "Top opening rim".into(),
+                                        many => format!("{} opening rims", many.len()),
+                                    }
                                 })
                                 .font(type_::BODY)
                                 .color(theme.text_secondary),
@@ -1922,6 +2173,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 let result = match feature.geometry {
                     model::Geometry::SolidExtrude { mode, .. } => mode.label(),
                     model::Geometry::WallMove { .. } => "Add to Body",
+                    model::Geometry::MoveFace { .. } => "Resize body",
                     model::Geometry::EdgeTreatment {
                         kind: model::EdgeTreatment::Chamfer,
                         ..
@@ -1948,10 +2200,21 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     } => "Rounded body",
                     _ => "New Body",
                 };
+                let suppression = model.treatment_suppression(binding);
+                let result = if suppression == Some(true) {
+                    "Unchanged input body"
+                } else {
+                    result
+                };
                 step = step.child(result_panel(kit, feature, result));
+                if let Some(suppressed) = suppression {
+                    step = step.child(treatment_history_actions(
+                        tab, kit, &model, binding, suppressed,
+                    ));
+                }
             }
             if let Some(issue) = issue {
-                step = step.child(issue_label(issue));
+                step = step.child(issue_label(kit, issue));
                 if !issue.blocked
                     && let model::Geometry::Extrude {
                         sketch,
@@ -2073,10 +2336,74 @@ fn drawer(kit: &Kit, key: &str, title: &str, width: f32, close: El, content: El)
     kit.elevate(pane, &kit.elevation.floating)
 }
 
-fn issue_label(issue: &scadence_openscad::StepIssue) -> El {
+fn issue_label(kit: &Kit, issue: &scadence_openscad::StepIssue) -> El {
     text(&issue.message)
         .font(type_::BODY)
-        .color(tok::theme(true).text_secondary)
+        .color(kit.c.danger.fg)
+        .wrap()
+}
+
+fn treatment_history_actions(
+    tab: &Tab,
+    kit: &Kit,
+    model: &model::Model,
+    binding: &str,
+    suppressed: bool,
+) -> El {
+    let tab_id = tab.id;
+    let edit_button = |label, key, remove| {
+        let binding = binding.to_owned();
+        Button::new(label)
+            .on_press(move |state: &mut State, tx: &mut Tx| {
+                let Some(tab) = state.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                let change = model::read(&tab.document.edit.text)
+                    .ok()
+                    .and_then(|current| {
+                        if remove {
+                            current
+                                .removable_treatment(&binding)
+                                .map(|range| (range, String::new()))
+                        } else {
+                            current.treatment_toggle(&tab.document.edit.text, &binding)
+                        }
+                    });
+                if let Some((range, replacement)) = change {
+                    cancel_tools(tab);
+                    let edit = &mut tab.document.edit;
+                    edit.set_selection(range.start, range.end);
+                    edit.insert_user(&replacement);
+                    if remove {
+                        tab.model_ui.open_history = None;
+                    }
+                    tab.model_ui.error = None;
+                    files::sync_title(state, tx);
+                }
+            })
+            .build(kit)
+            .key(key)
+    };
+    let mut actions = col()
+        .gap(4.)
+        .key("history-treatment-actions")
+        .child(edit_button(
+            if suppressed { "Resume" } else { "Suppress" },
+            "history-suppress-step",
+            false,
+        ));
+    if model.removable_treatment(binding).is_some() {
+        actions = actions.child(edit_button("Remove Step", "history-remove-step", true));
+    } else {
+        actions = actions.child(
+            text("Later steps use this result. Suppress it instead.")
+                .font(type_::BODY)
+                .color(kit.c.text_muted)
+                .wrap()
+                .key("history-remove-in-use"),
+        );
+    }
+    actions
 }
 
 fn step_header(
@@ -2085,10 +2412,12 @@ fn step_header(
     key: &str,
     open: bool,
     name: &str,
+    warning: bool,
     kit: &Kit,
 ) -> El {
+    let icon_key = format!("{key}-error");
     let binding = binding.to_owned();
-    Button::new(name)
+    let button = Button::new(name)
         .expanded(open)
         .on_press(move |state: &mut State| {
             if let Some(tab) = state.tabs.get_mut(id) {
@@ -2101,7 +2430,17 @@ fn step_header(
         .build(kit)
         .justify_start()
         .w_full()
-        .key(key)
+        .key(key);
+    if warning {
+        row()
+            .w_full()
+            .items_center()
+            .gap(5.)
+            .child(text("⚠").color(kit.c.danger.fg).key(icon_key))
+            .child(button)
+    } else {
+        button
+    }
 }
 
 fn property(tab: &Tab, kit: &Kit, model: &model::Model, field: Field, label: &'static str) -> El {

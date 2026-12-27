@@ -2,8 +2,11 @@
 
 mod customize;
 mod document;
+mod export;
 mod files;
 mod modeling;
+mod movie;
+mod movie_presentation;
 mod preview;
 mod render;
 mod solid_mesh;
@@ -22,6 +25,11 @@ const TITLEBAR_HEIGHT: f32 = 36.0;
 #[derive(Default)]
 struct State {
     tabs: tabs::Tabs,
+    startup_file: Option<std::path::PathBuf>,
+    movie: Option<movie::Session>,
+    movie_desktop: movie::Desktop,
+    export_desktop: export::Desktop,
+    file_menu: files::MenuState,
     close_prompt: Option<tabs::TabId>,
     file_error: Option<String>,
     project: scadence_workspace::Project,
@@ -33,12 +41,26 @@ struct State {
 }
 
 fn poll_render(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if let Some(path) = state.startup_file.take() {
+        files::open_path(state, path, tx);
+        return true;
+    }
     if state.window_title.is_empty() {
         files::sync_title(state, tx);
     }
+    if let Some(movie) = &mut state.movie {
+        return state
+            .tabs
+            .active_mut()
+            .is_some_and(|tab| movie.poll(tab, now));
+    }
+    state.file_menu.poll(&state.tabs);
+    let movie_changed = movie::poll_desktop(state, tx);
+    let export_changed = export::poll_desktop(state, tx);
     let ui_changed = state.tabs.active_mut().is_some_and(|tab| {
         if tab.document.is_model() {
-            modeling::sync_visibility(tab)
+            let guides = modeling::workspace::poll_guides(tab, now, tx);
+            modeling::sync_visibility(tab) || guides
         } else {
             tab.document.is_scad()
                 && tab
@@ -46,7 +68,7 @@ fn poll_render(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                     .sync(&tab.document.edit.text, tab.document.revision())
         }
     });
-    state.render.poll(&mut state.tabs, now, tx) || ui_changed
+    state.render.poll(&mut state.tabs, now, tx) || ui_changed || movie_changed || export_changed
 }
 
 fn highlight(source: &str, comment_color: rune::Color) -> Vec<Highlight> {
@@ -128,6 +150,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .color(theme.text),
                 ),
         )
+        .children(movie::status(state, &kit))
+        .children(export::status(state, &kit))
         .child(body);
     modeling::item_menu(state.tabs.active(), &kit, body)
 }
@@ -240,12 +264,10 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
 fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width: f32) -> El {
     let theme = tok::theme(true);
     let stale = tab.preview.latest.as_ref().is_some_and(|(revision, _)| {
-        *revision != tab.render_revision() || tab.preview.failed || tab.preview.stale_constraints
+        *revision != tab.render_revision() || tab.preview.failed || tab.preview.stale_bodies
     });
     let open = state.render_log_open;
-    let status = if modeling::extrude::current(tab).is_some() {
-        ""
-    } else if state.render.busy() {
+    let status = if state.render.committed_busy() {
         "Rendering…"
     } else if tab.preview.failed {
         "Render failed"
@@ -349,10 +371,10 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                     .focusable(true)
                     .cursor(modeling::workspace::cursor(tab))
                     .pointer_buttons([rune::PointerButton::Secondary])
-                    .on_pointer_move_local(move |state: &mut State, p, _| {
+                    .on_pointer_move_local(move |state: &mut State, p, tx| {
                         if let Some(tab) = state.tabs.get_mut(id) {
                             if modeling::workspace::active(tab) {
-                                modeling::workspace::hover(tab, [p.x, p.y], [p.w, p.h]);
+                                modeling::workspace::hover(tab, [p.x, p.y], [p.w, p.h], tx);
                             } else if modeling::sketch_faces::is_picking(tab) {
                                 modeling::sketch_faces::hover(tab, [p.x, p.y], [p.w, p.h]);
                             } else if modeling::placement::active(tab) {
@@ -409,7 +431,10 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                             modeling::sketch_faces::clear_hover(tab);
                             modeling::placement::clear_hover(tab);
                             preview::pan(tab, drag);
-                            modeling::workspace::hover(tab, [drag.x, drag.y], [drag.w, drag.h]);
+                            modeling::workspace::camera_moved(
+                                tab,
+                                Some(([drag.x, drag.y], [drag.w, drag.h])),
+                            );
                             return;
                         }
                         if modeling::workspace::editing(tab) {
@@ -444,7 +469,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                         let camera = &mut tab.camera;
                         // Keep a finite scale for projection math without a practical zoom-out stop.
                         camera.zoom = (camera.zoom * (event.dy * 0.005).exp()).clamp(1e-6, 8.0);
-                        modeling::workspace::refresh_pointer(tab);
+                        modeling::workspace::camera_moved(tab, None);
                         modeling::solid_selection::orbit(tab);
                         true
                     }),
@@ -460,11 +485,12 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                     .then(|| modeling::left_overlay(tab, kit, size[0])),
             )
             .children(modeling::extrude::overlay(tab, kit, size))
-            .children(modeling::edge_treatment::overlay(tab, size))
+            .children(modeling::edge_treatment::overlay(tab, kit, size))
             .children(modeling::snapping::overlay(tab, kit, size))
             .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))
             .children(modeling::workspace::dimensions(tab, kit, size))
+            .children(movie_presentation::label(tab, kit))
             .children(modeling::selection_badge(tab, kit))
             .child(preview_log_overlay(state, tab, kit, size[0]))
             .child(customize::overlay(
@@ -480,7 +506,7 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     if event.key == rune::Key::Escape {
-        if modeling::extrude::current(tab).is_some() {
+        if modeling::extrude::current(tab).is_some() || modeling::edge_treatment::active(tab) {
             return modeling::cancel_tools(tab);
         }
         return std::mem::take(&mut tab.camera.appearance_open)
@@ -501,63 +527,126 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if modeling::workspace::key(tab, event, tx) {
+        files::sync_title(state, tx);
         return true;
     }
-    if matches!(event.key, rune::Key::Enter | rune::Key::Tab)
-        && !tx.key_repeat()
-        && modeling::extrude::current(tab).is_some()
-    {
-        if modeling::extrude::commit(tab) {
-            files::sync_title(state, tx);
+    let confirm = matches!(event.key, rune::Key::Enter | rune::Key::Tab)
+        && !event.mods.shift
+        && !event.mods.cmd
+        && !event.mods.ctrl
+        && !event.mods.alt
+        && !tx.key_repeat();
+    if confirm {
+        let local = |scope| {
+            tx.focused_path()
+                .is_some_and(|path| path.split('/').any(|key| key == scope))
+        };
+        let viewport = tx.focused().is_none_or(|key| key == "preview-surface");
+        if modeling::extrude::current(tab).is_some() && (viewport || local("model-extrude-overlay"))
+        {
+            if event.key == rune::Key::Tab
+                && !local("model-extrude-results")
+                && modeling::extrude::focus_result(tab, tx)
+            {
+                return true;
+            }
+            if modeling::extrude::commit(tab) {
+                files::sync_title(state, tx);
+            }
+            return true;
         }
-        return true;
-    }
-    if event.key == rune::Key::Enter && !tx.key_repeat() {
-        if modeling::workspace::enter_dimension(tab, tx) {
+        if modeling::edge_treatment::active(tab)
+            && (viewport
+                || local("model-edge-treatment-controls")
+                || local("model-edge-treatment-handle"))
+        {
+            return modeling::edge_treatment::apply(state, tx);
+        }
+        let pattern = (event.key == rune::Key::Enter
+            && (viewport || local("model-linear-pattern-controls")))
+            || (event.key == rune::Key::Tab && local("model-pattern-spacing-2"));
+        if event.key == rune::Key::Enter && modeling::workspace::enter_dimension(tab, tx) {
             files::sync_title(state, tx);
             return true;
         }
-        return modeling::edge_treatment::apply(state, tx);
+        if pattern {
+            return modeling::confirm_linear_pattern(state, tx);
+        }
     }
     false
 }
 
-fn main() {
-    if let Err(error) = rune::set_app_icon(include_bytes!("../assets/scadence.png").to_vec()) {
-        eprintln!("Could not load the Scadence app icon: {error}");
-    }
+fn build_app() -> rune::App<State> {
     let mut spec = AppSpec::new("Scadence", (1280.0, 800.0), State::default, view);
     spec.poll = Some(poll_render);
     spec.on_key = Some(tool_key);
-    let app = rune::App::new(spec)
+    rune::App::new(spec)
         .on_modifiers(|s: &mut State, mods, _| {
             if let Some(tab) = s.tabs.active_mut() {
                 modeling::workspace::modifiers(tab, mods.shift);
             }
         })
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
-        .compositor(preview::Preview::default());
-    files::menu()
+        .compositor(preview::Preview::default())
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    let command = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("export") => Some(export::run_cli(&mut args)),
+        Some("animate") => Some(movie::run_cli(&mut args)),
+        Some("--movie-worker") => Some(movie::run_worker(&mut args)),
+        _ => None,
+    };
+    if let Some(result) = command {
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if let Err(error) = rune::set_app_icon(include_bytes!("../assets/scadence.png").to_vec()) {
+        eprintln!("Could not load the Scadence app icon: {error}");
+    }
+    let app = build_app();
+    let mut state = State::default();
+    state.file_menu.install(app.handle());
+    let app = match first {
+        Some(arg)
+            if !arg.as_encoded_bytes().starts_with(b"-")
+                && std::path::Path::new(&arg).extension() == Some("scadence".as_ref()) =>
+        {
+            state.startup_file = Some(arg.into());
+            app.with_state(state)
+                .args(args.map(|arg| arg.to_string_lossy().into_owned()))
+        }
+        _ => app.with_state(state),
+    };
+    application_menu(files::MenuAvailability::default())
         .into_iter()
         .fold(app, rune::App::menu_item)
-        .menu_item(
-            rune::MenuItem::new("Fit Model", |state: &mut State, _| {
-                if let Some(tab) = state.tabs.active_mut() {
-                    preview::fit(tab);
-                }
-            })
-            .id("view-fit")
-            .menu("View")
-            .key_equivalent("mod+0".parse().expect("valid Fit Model shortcut")),
-        )
-        .menu_item(
-            rune::MenuItem::new("Orthographic", |state: &mut State, _| {
-                if let Some(tab) = state.tabs.active_mut() {
-                    tab.camera.field_of_view = 0.;
-                }
-            })
-            .id("view-orthographic")
-            .menu("View"),
-        )
         .run();
+}
+
+fn application_menu(available: files::MenuAvailability) -> Vec<rune::MenuItem<State>> {
+    let mut menu = files::menu(available);
+    menu.extend([
+        rune::MenuItem::new("Fit Model", |state: &mut State, _| {
+            if let Some(tab) = state.tabs.active_mut() {
+                preview::fit(tab);
+            }
+        })
+        .id("view-fit")
+        .menu("View")
+        .key_equivalent("mod+0".parse().expect("valid Fit Model shortcut")),
+        rune::MenuItem::new("Orthographic", |state: &mut State, _| {
+            if let Some(tab) = state.tabs.active_mut() {
+                tab.camera.field_of_view = 0.;
+            }
+        })
+        .id("view-orthographic")
+        .menu("View"),
+    ]);
+    menu
 }

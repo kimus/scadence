@@ -165,7 +165,19 @@ fn bounds_expression<'a>(
             .expect("validated split target")
             .geometry
         {
+            Geometry::Imported(mesh) => {
+                reach.push(mesh.reach().to_string());
+                break Vec::new();
+            }
             Geometry::Box { at, size } => break at.iter().flatten().chain(size).collect(),
+            Geometry::MoveFace {
+                target: earlier,
+                distance,
+                ..
+            } => {
+                reach.push(format!("2*abs({})", &source[distance.clone()]));
+                target = earlier;
+            }
             Geometry::WallMove {
                 target: earlier, ..
             } => {
@@ -201,12 +213,15 @@ fn bounds_expression<'a>(
             Geometry::Extrude {
                 sketch, distance, ..
             } => {
-                break model
-                    .sketch(sketch)
-                    .unwrap()
-                    .bounds_fields()
-                    .chain([distance])
-                    .collect();
+                let sketch = model.sketch(sketch).unwrap();
+                if sketch.attachment.is_some() {
+                    reach.extend(
+                        sketch
+                            .world_translation(model, source)
+                            .map(|p| format!("abs({p})")),
+                    );
+                }
+                break sketch.bounds_fields().chain([distance]).collect();
             }
             Geometry::Cylinder { at, radius, height } => {
                 break at.iter().chain([radius, height]).collect();

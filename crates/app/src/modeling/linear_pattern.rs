@@ -34,12 +34,21 @@ impl Draft {
     }
 }
 
-pub(super) fn start(tab: &mut Tab, seed: &str) {
+pub(super) fn start(tab: &mut Tab, seed: &str, tx: &mut Tx) {
     cancel_tools(tab);
     tab.model_ui.pattern = Some(Draft {
         seed: seed.into(),
         revision: tab.document.revision(),
         fields: std::array::from_fn(|_| [TextEdit::new("1"), TextEdit::new("10")]),
+    });
+    tx.focus_when_shown_in("model-pattern-count-0", "input", false);
+}
+
+pub(crate) fn replay_tool(tab: &mut Tab, seed: &str, values: [[String; 2]; 3]) {
+    tab.model_ui.pattern = Some(Draft {
+        seed: seed.to_owned(),
+        revision: tab.document.revision(),
+        fields: values.map(|axis| axis.map(|value| TextEdit::new(&value))),
     });
 }
 
@@ -79,6 +88,21 @@ fn apply(tab: &mut Tab) -> bool {
     true
 }
 
+pub fn confirm(state: &mut State, tx: &mut Tx) -> bool {
+    let Some(tab) = state
+        .tabs
+        .active_mut()
+        .filter(|tab| tab.model_ui.pattern.is_some())
+    else {
+        return false;
+    };
+    if apply(tab) {
+        tx.focus("preview-surface", false);
+        files::sync_title(state, tx);
+    }
+    true
+}
+
 pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
     let id = tab.id;
     let mut group = col().gap(6.).key("model-linear-pattern-controls").child(
@@ -93,6 +117,55 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
             .items_center()
             .child(text(axis).w(12.).font(type_::BODY).color(kit.c.text_base));
         for (j, label) in ["Count", "Spacing (mm)"].into_iter().enumerate() {
+            let key = format!(
+                "model-pattern-{}-{i}",
+                if j == 0 { "count" } else { "spacing" }
+            );
+            let caption = format!("{axis} {label}");
+            let value = draft.fields[i][j].text.trim().parse::<f64>().ok();
+            let step = if j == 0 {
+                1.
+            } else {
+                snapping::grid_step(tab).unwrap_or(1.)
+            };
+            let next = [-step, step].map(|delta| {
+                let value = value?;
+                let mut next = value + delta;
+                if j == 0 && (value.fract() != 0. || !(1. ..=4096.).contains(&next)) {
+                    return None;
+                }
+                if j == 1 && next == 0. {
+                    next = delta;
+                }
+                next.is_finite().then_some(next)
+            });
+            let input = TextInput::new(&draft.fields[i][j])
+                .label(&caption)
+                .on_edit_opt(move |s: &mut State| {
+                    Some(&mut s.tabs.get_mut(id)?.model_ui.pattern.as_mut()?.fields[i][j])
+                })
+                .on_submit(|state: &mut State, tx: &mut Tx| {
+                    confirm(state, tx);
+                });
+            let input = parameters::stepped_input(
+                input,
+                kit,
+                &caption,
+                &key,
+                next,
+                move |s: &mut State, _: &mut Tx, value: f64| {
+                    if let Some(draft) = s
+                        .tabs
+                        .get_mut(id)
+                        .and_then(|tab| tab.model_ui.pattern.as_mut())
+                    {
+                        draft.fields[i][j] = TextEdit::new(value.to_string());
+                    }
+                },
+            )
+            .build(kit)
+            .w(if j == 0 { 90. } else { 118. })
+            .key(key);
             fields = fields.child(
                 col()
                     .key(label)
@@ -102,22 +175,7 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
                             .font(rune::TextStyle::new(11., 400.))
                             .color(kit.c.text_muted),
                     )
-                    .child(
-                        TextInput::new(&draft.fields[i][j])
-                            .label(format!("{axis} {label}"))
-                            .on_edit_opt(move |s: &mut State| {
-                                Some(
-                                    &mut s.tabs.get_mut(id)?.model_ui.pattern.as_mut()?.fields[i]
-                                        [j],
-                                )
-                            })
-                            .build(kit)
-                            .w(if j == 0 { 53. } else { 77. })
-                            .key(format!(
-                                "model-pattern-{}-{i}",
-                                if j == 0 { "count" } else { "spacing" }
-                            )),
-                    ),
+                    .child(input),
             );
         }
         group = group.child(fields);
@@ -128,25 +186,11 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
                 .font(rune::TextStyle::new(11., 400.))
                 .color(kit.c.text_muted),
         )
-        .child(
-            action("Create Pattern", Glyph::Pattern)
-                .disabled(draft.revision != tab.document.revision() || draft.options().is_none())
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if s.tabs.get_mut(id).is_some_and(apply) {
-                        tx.focus("preview-surface", false);
-                        files::sync_title(s, tx);
-                    }
-                })
-                .build(kit, "model-pattern-apply"),
-        )
-        .child(
-            action("Cancel", Glyph::Cancel)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(tab) = s.tabs.get_mut(id) {
-                        tab.model_ui.pattern = None;
-                        tx.focus("preview-surface", false);
-                    }
-                })
-                .build(kit, "model-pattern-cancel"),
-        )
+        .children(draft.options().is_none().then(|| {
+            text("Use 2–4096 instances and a nonzero spacing.")
+                .font(type_::LABEL)
+                .color(kit.c.text_muted)
+                .wrap()
+                .key("pattern-input-help")
+        }))
 }
