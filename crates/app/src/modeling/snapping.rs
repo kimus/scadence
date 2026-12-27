@@ -7,6 +7,10 @@ use super::*;
 
 const BAND: f32 = 7.;
 
+pub(super) fn grid_step(tab: &Tab) -> Option<f64> {
+    (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab))
+}
+
 pub(super) fn quantize(value: f64, step: f64) -> f64 {
     // Decimal grid units keep common values like 0.6 readable in source.
     let scale = 10_f64.powf((-step.log10()).ceil().max(0.));

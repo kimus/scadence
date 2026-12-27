@@ -1,7 +1,7 @@
 use super::*;
 
 mod signed;
-pub use signed::{candidate, mesh, overlay, preview_token, publish, refresh, replaces_body};
+pub use signed::{candidate, mesh, preview_body, preview_token, publish, refresh, replaces_body};
 
 enum Selection {
     Box(Vec<model::BoxEdge>),
@@ -26,6 +26,10 @@ pub(super) fn current(tab: &Tab) -> Option<&Draft> {
         .edge_treatment
         .as_ref()
         .filter(|draft| draft.revision == tab.document.revision())
+}
+
+pub fn active(tab: &Tab) -> bool {
+    current(tab).is_some()
 }
 
 pub(super) fn start(tab: &mut Tab, kind: model::EdgeTreatment, tx: &mut Tx) {
@@ -150,6 +154,65 @@ pub(super) fn cancel(tab: &mut Tab) -> bool {
     tab.model_ui.edge_treatment.take().is_some()
 }
 
+pub(super) fn can_repick(tab: &Tab, id: &str, edge: solid_selection::Edge) -> bool {
+    let Some(draft) = current(tab).filter(|draft| draft.body == id) else {
+        return false;
+    };
+    match (&draft.selection, edge) {
+        (Selection::Box(_), solid_selection::Edge::Box(_)) => true,
+        (Selection::Seam(seams), solid_selection::Edge::Seam(edge)) => {
+            solid_selection::straight_seam(tab, id, edge).is_some_and(|candidate| {
+                seams.len() < 64
+                    || seams
+                        .iter()
+                        .any(|seam| seam.reference == candidate.reference)
+            })
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn repick(tab: &mut Tab, id: &str, edge: solid_selection::Edge, added: bool) {
+    let seam = match edge {
+        solid_selection::Edge::Seam(index) => {
+            solid_selection::straight_seam(tab, id, index).cloned()
+        }
+        _ => None,
+    };
+    let Some(draft) = &mut tab.model_ui.edge_treatment else {
+        return;
+    };
+    match (&mut draft.selection, edge) {
+        (Selection::Box(edges), solid_selection::Edge::Box(edge)) => {
+            if added {
+                edges.push(edge);
+            } else {
+                edges.retain(|e| *e != edge);
+            }
+            draft.corner_error = if draft.kind == model::EdgeTreatment::Fillet {
+                model::fillet_corners(edges).err()
+            } else {
+                None
+            };
+        }
+        (Selection::Seam(seams), solid_selection::Edge::Seam(_)) => {
+            let Some(seam) = seam else {
+                return;
+            };
+            if added {
+                if !seams.iter().any(|s| s.reference == seam.reference) {
+                    seams.push(seam);
+                }
+            } else {
+                seams.retain(|s| s.reference != seam.reference);
+            }
+        }
+        _ => return,
+    }
+    draft.error = None;
+    signed::selection_changed(tab);
+}
+
 #[derive(Clone)]
 struct Prepared {
     range: std::ops::Range<usize>,
@@ -158,6 +221,11 @@ struct Prepared {
 }
 
 fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
+    if matches!(&draft.selection, Selection::Box(edges) if edges.is_empty())
+        || matches!(&draft.selection, Selection::Seam(edges) if edges.is_empty())
+    {
+        return Err("Select at least one edge".into());
+    }
     if let Some(error) = &draft.corner_error {
         return Err(error.clone());
     }
@@ -282,12 +350,20 @@ pub fn apply(state: &mut State, tx: &mut Tx) -> bool {
         }
     };
     if let Some(signed) = &draft.signed
-        && (signed.mesh.is_none()
+        && (!signed.ready()
             || signed
                 .signature
                 .as_ref()
                 .is_none_or(|(kind, text)| *kind != draft.kind || text != &draft.amount.text))
     {
+        tab.model_ui
+            .edge_treatment
+            .as_mut()
+            .unwrap()
+            .signed
+            .as_mut()
+            .unwrap()
+            .waiting = true;
         return true;
     }
     let editing = prepared.output.is_none();
@@ -307,13 +383,63 @@ pub fn apply(state: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+const PANEL_WIDTH: f32 = 170.;
+
+pub(super) fn floating_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3])> {
+    let draft = current(tab)?;
+    if !solid_selection::has_edges(tab, &draft.body) {
+        return None;
+    }
+    draft
+        .signed
+        .as_ref()
+        .map(signed::axis)
+        .or_else(|| solid_selection::treatment_axis(tab))
+}
+
+pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
+    let handle = signed::overlay(tab, size);
+    let panel = current(tab)
+        .zip(floating_axis(tab))
+        .map(|(draft, (anchor, outward))| {
+            let projection = Projection::current(tab, size);
+            let (delta, _) = projection.screen_axis(anchor, outward);
+            let length = delta[0].hypot(delta[1]);
+            let direction = if length < 0.1 {
+                [0., 0.]
+            } else {
+                delta.map(|v| (v / length) as f32)
+            };
+            let tip = signed::handle_origin(projection, anchor, direction);
+            let [x, y] = tool_panel_position(tip, size, [PANEL_WIDTH, 124.]);
+            controls(tab, kit, draft).pin(Some(x), Some(y), None, None)
+        });
+    if handle.is_none() && panel.is_none() {
+        return None;
+    }
+    Some(
+        col()
+            .key("edge-treatment-overlay")
+            .pin(Some(0.), Some(0.), None, None)
+            .size(size[0], size[1])
+            .children(handle)
+            .children(panel),
+    )
+}
+
 pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
     let id = tab.id;
     let theme = tok::theme(true);
     let kind = draft.kind;
     let call = kind.call();
+    let key = format!("{call}-{}", kind.field_key());
     let label = format!("{} {}", kind.label(), kind.field());
-    let input = TextInput::new(&draft.amount)
+    let next = [-0.1, 0.1].map(|delta| {
+        let current = draft.amount.text.trim().parse::<f64>().ok()?;
+        let next = ((current + delta) * 1_000_000.).round() / 1_000_000.;
+        (next.is_finite() && next > 0. && next != current).then_some(next)
+    });
+    let field = TextInput::new(&draft.amount)
         .label(&label)
         .on_edit_opt(move |state: &mut State| {
             let tab = state.tabs.active_mut().filter(|tab| tab.id == id)?;
@@ -322,19 +448,56 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
         })
         .on_submit(|state: &mut State, tx: &mut Tx| {
             apply(state, tx);
-        })
-        .build(kit)
-        .w_full()
-        .key(format!("{call}-{}", kind.field_key()));
+        });
+    let input = parameters::stepped_input(
+        field,
+        kit,
+        &label,
+        &key,
+        next,
+        move |s: &mut State, tx: &mut Tx, value: f64| {
+            if let Some(tab) = s.tabs.get_mut(id)
+                && let Some(draft) = tab.model_ui.edge_treatment.as_mut()
+            {
+                draft.amount = TextEdit::new(value.to_string());
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+        },
+    )
+    .build(kit)
+    .w(134.)
+    .key(key);
     let panel = col()
-        .w(196.)
-        .padding(10.)
-        .gap(6.)
-        .radius(8.)
+        .key("model-edge-treatment-controls")
+        .w(PANEL_WIDTH)
+        .padding(6.)
+        .gap(4.)
+        .radius(6.)
         .fill(kit.c.layer_01)
         .hit()
-        .child(text(label).font(type_::BODY).color(theme.text))
-        .child(input)
+        .child(text(label).font(type_::LABEL).color(theme.text_secondary))
+        .child(
+            row()
+                .gap(4.)
+                .items_center()
+                .child(input)
+                .child(text("mm").font(type_::BODY).color(theme.text_secondary)),
+        )
+        .children(
+            draft
+                .signed
+                .as_ref()
+                .filter(|signed| {
+                    signed.waiting && draft.error.is_none() && draft.corner_error.is_none()
+                })
+                .map(|_| {
+                    text("Wait for the current preview, then confirm.")
+                        .font(type_::LABEL)
+                        .color(theme.text_secondary)
+                        .wrap()
+                        .key("edge-preview-waiting")
+                }),
+        )
         .children(
             draft
                 .corner_error
@@ -347,35 +510,6 @@ pub(super) fn controls(tab: &Tab, kit: &Kit, draft: &Draft) -> El {
                         .wrap()
                         .key(format!("{call}-error"))
                 }),
-        )
-        .child(
-            row()
-                .gap(4.)
-                .child(
-                    Button::new("Apply")
-                        .disabled(
-                            draft.corner_error.is_some()
-                                || draft
-                                    .signed
-                                    .as_ref()
-                                    .is_some_and(|signed| signed.mesh.is_none()),
-                        )
-                        .on_press(|state: &mut State, tx: &mut Tx| {
-                            apply(state, tx);
-                        })
-                        .build(kit)
-                        .key(format!("{call}-apply")),
-                )
-                .child(
-                    Button::new("Cancel")
-                        .on_press(move |state: &mut State| {
-                            if let Some(tab) = state.tabs.get_mut(id) {
-                                cancel(tab);
-                            }
-                        })
-                        .build(kit)
-                        .key(format!("{call}-cancel")),
-                ),
         );
     kit.elevate(panel, &kit.elevation.floating)
 }

@@ -302,7 +302,6 @@ pub struct Topology {
 }
 
 pub(crate) struct SketchGeometry {
-    pub origin: [f64; 3],
     pub outlines: Vec<(bool, Vec<Point>)>,
     pub topology: Result<Topology, String>,
 }
@@ -312,9 +311,6 @@ pub(crate) fn geometry(
     source: &str,
     mut evaluate: impl FnMut(&[&str]) -> Result<Vec<f64>, String>,
 ) -> Result<SketchGeometry, String> {
-    let origin: [f64; 3] = evaluate(&sketch.translation(source))?
-        .try_into()
-        .map_err(|_| "Invalid sketch origin")?;
     let mut edges = Vec::<Edge>::new();
     let mut centers = BTreeMap::<String, Point>::new();
     let mut outlines = Vec::new();
@@ -528,7 +524,6 @@ pub(crate) fn geometry(
     }
     edges.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(SketchGeometry {
-        origin,
         outlines,
         topology: Topology::build(edges, centers),
     })
@@ -796,6 +791,13 @@ impl Topology {
 
     pub fn snap_sites(&self) -> &[SnapSite] {
         &self.snaps
+    }
+
+    pub fn straight_edges(&self) -> impl Iterator<Item = (&str, [Point; 2])> + '_ {
+        self.edges.iter().filter_map(|edge| match edge.curve {
+            Curve::Line(a, b) => Some((edge.key.as_str(), [a, b])),
+            Curve::Arc { .. } => None,
+        })
     }
 
     pub fn snap(&self, point: Point, tolerance: f64) -> Option<(&str, f64, Point)> {

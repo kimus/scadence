@@ -6,6 +6,7 @@ use openrscad_syntax::lexer::{SpannedToken, Token, lex};
 
 mod boolean;
 mod box_face;
+pub(super) mod finished_cap;
 pub use box_face::{BoxFace, SolidExtrudeMode};
 mod plane;
 pub use plane::{SketchPlane, WorldPlane};
@@ -32,7 +33,7 @@ mod sketch;
 pub use pattern::PatternAxis;
 mod split;
 pub use boolean::SolidOperation;
-pub use sketch::{Drawing, LineEnd, Sketch};
+pub use sketch::{Drawing, FaceAttachment, LineEnd, Sketch};
 mod view;
 pub use split::SplitPlane;
 use view::View;
@@ -145,9 +146,34 @@ impl Feature {
         match &self.geometry {
             Geometry::Extrude { sketch, .. } => model
                 .sketch(sketch)
-                .is_some_and(|s| s.orientation == WorldPlane::Xy),
+                .is_some_and(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none()),
             Geometry::SolidExtrude { sketch_backed, .. } => *sketch_backed,
+            Geometry::SeamTreatment { target, .. } | Geometry::RimTreatment { target, .. } => model
+                .by_binding(target)
+                .is_some_and(|body| body.has_extrusion_caps(model)),
             _ => false,
+        }
+    }
+
+    pub fn uses_finished_cap(&self, model: &Model) -> bool {
+        let mut step = self;
+        loop {
+            match &step.geometry {
+                Geometry::SeamTreatment { .. } | Geometry::RimTreatment { .. } => {
+                    return step.has_extrusion_caps(model);
+                }
+                Geometry::SolidExtrude {
+                    sketch_backed: true,
+                    target,
+                    ..
+                } => {
+                    let Some(previous) = model.by_binding(target) else {
+                        return false;
+                    };
+                    step = previous;
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -178,6 +204,7 @@ pub struct Model {
     pub exposed_parameters: Vec<Parameter>,
     view: Option<View>,
     last_statement_end: usize,
+    treatment_ranges: BTreeMap<String, (Range<usize>, Range<usize>)>,
 }
 
 fn at(source: &str, offset: usize, message: impl std::fmt::Display) -> String {
@@ -274,11 +301,29 @@ pub fn read(source: &str) -> Result<Model, String> {
                 format!("Duplicate name {name}"),
             ));
         }
-        let rhs = statement.slice(3..statement.len());
+        let full = statement.slice(3..statement.len());
+        let rhs = if full.word(0) == "suppress" {
+            let args = full.slice(1..full.len()).list("(", ")").map_err(error)?;
+            let [inner] = args.as_slice() else {
+                return Err(error("Expected suppress(fillet(...) or chamfer(...))"));
+            };
+            if EdgeTreatment::from_call(inner.word(0)).is_none() {
+                return Err(error("Only Chamfer and Fillet can be suppressed"));
+            }
+            *inner
+        } else {
+            full
+        };
         if matches!(rhs.word(0), "rectangle" | "sketch") && rhs.word(1) == "(" {
-            let item =
-                sketch::read_sketch(name, rhs, &variables, declaration, model.sketches.len() + 1)
-                    .map_err(|message| at(source, statement.span().start, message))?;
+            let item = sketch::read_sketch(
+                &model,
+                name,
+                rhs,
+                &variables,
+                declaration,
+                model.sketches.len() + 1,
+            )
+            .map_err(|message| at(source, statement.span().start, message))?;
             model.sketches.push(item);
         } else if rhs.word(0) == "extrude" && rhs.word(1) == "(" {
             let (selection, options) = rhs.extrusion().map_err(error)?;
@@ -411,6 +456,9 @@ pub fn read(source: &str) -> Result<Model, String> {
         } else if EdgeTreatment::from_call(rhs.word(0)).is_some() && rhs.word(1) == "(" {
             edge_treatment::read(&mut model, name, rhs, &variables, declaration.clone())
                 .map_err(|message| at(source, declaration.start, message))?;
+            model
+                .treatment_ranges
+                .insert(name.to_owned(), (full.span(), rhs.span()));
         } else if rhs.word(0) == "pattern" && rhs.word(1) == "(" {
             pattern::read_pattern(&mut model, name, rhs, &variables, declaration.clone())
                 .map_err(|message| at(source, declaration.start, message))?;
@@ -542,6 +590,7 @@ pub(super) struct ResolvedProfiles {
     pub polygons: BTreeMap<String, String>,
     pub rectangles: BTreeMap<String, [f64; 4]>,
     pub wall_moves: BTreeMap<String, wall::Prism>,
+    pub finished_caps: BTreeMap<String, String>,
 }
 
 impl Model {
@@ -559,6 +608,31 @@ impl Model {
             .iter()
             .map(|(name, span)| format!("{name} = {};\n", source[span.clone()].trim()))
             .collect()
+    }
+
+    pub fn treatment_suppression(&self, binding: &str) -> Option<bool> {
+        self.treatment_ranges
+            .get(binding)
+            .map(|(full, inner)| full != inner)
+    }
+
+    pub fn treatment_toggle(&self, source: &str, binding: &str) -> Option<(Range<usize>, String)> {
+        let (full, inner) = self.treatment_ranges.get(binding)?;
+        let replacement = if full == inner {
+            format!("suppress({})", &source[inner.clone()])
+        } else {
+            source[inner.clone()].to_owned()
+        };
+        Some((full.clone(), replacement))
+    }
+
+    pub fn removable_treatment(&self, binding: &str) -> Option<Range<usize>> {
+        (self.treatment_ranges.contains_key(binding) && !self.is_referenced(binding)).then(|| {
+            self.by_binding(binding)
+                .expect("parsed treatment")
+                .declaration
+                .clone()
+        })
     }
 
     pub fn sketch(&self, id: &str) -> Option<&Sketch> {
@@ -582,23 +656,34 @@ impl Model {
     }
 
     pub fn is_referenced(&self, binding: &str) -> bool {
-        self.features
+        self.sketches.iter().any(|sketch| {
+            sketch
+                .attachment
+                .as_ref()
+                .is_some_and(|a| a.target == binding)
+        }) || self
+            .features
             .iter()
             .any(|f| inputs(f).any(|input| input == binding))
     }
 
     pub fn next_output_bindings(&self, pair: [&str; 2]) -> [String; 2] {
-        for n in 1.. {
-            let names = pair.map(|prefix| format!("{prefix}_{n}"));
-            if names.iter().all(|id| {
-                self.by_binding(id).is_none()
-                    && !self.parameters.iter().any(|(param, _)| param == id)
-                    && self.sketch(id).is_none()
-            }) {
-                return names;
-            }
-        }
-        unreachable!()
+        self.output_bindings(pair).next().unwrap()
+    }
+
+    pub fn output_bindings<'a>(
+        &'a self,
+        pair: [&'a str; 2],
+    ) -> impl Iterator<Item = [String; 2]> + 'a {
+        (1..)
+            .map(move |n| pair.map(|prefix| format!("{prefix}_{n}")))
+            .filter(|names| {
+                names.iter().all(|id| {
+                    self.by_binding(id).is_none()
+                        && !self.parameters.iter().any(|(param, _)| param == id)
+                        && self.sketch(id).is_none()
+                })
+            })
     }
 
     pub fn next_body(&self) -> String {
@@ -646,20 +731,29 @@ impl Model {
         }
         for feature in &self.features {
             let code = match &feature.geometry {
+                Geometry::EdgeTreatment { target, .. } | Geometry::SeamTreatment { target, .. } |
+                Geometry::RimTreatment { target, .. } if self.treatment_suppression(&feature.binding) == Some(true) =>
+                    format!("scadence_body_{target}();"),
                 Geometry::Extrude {
                     sketch,
                     distance,
                     face,
                 } => {
                     let plane = self.sketch(sketch).unwrap();
-                    let [x, y, z] = plane.translation(source);
-                    let transform = plane.orientation.scad_transform();
+                    let [x, y, z] = plane.world_translation(self, source);
+                    let transform = plane.basis([0.; 3]).scad_transform();
                     let profile =
                         self.profile_scad(sketch, &feature.binding, face.is_some(), profiles);
                     format!(
                         "translate([{x},{y},{z}]) {transform}linear_extrude(height = {}) {{ {profile} }} ",
                         source[distance.clone()].trim()
                     )
+                }
+                Geometry::SolidExtrude { sketch_backed: true, target, .. }
+                    if self.by_binding(target).is_some_and(|body| body.uses_finished_cap(self)) =>
+                {
+                    profiles.finished_caps.get(&feature.binding).cloned().unwrap_or_else(||
+                        "assert(false, \"The finished cap must be resolved from the current body\");".into())
                 }
                 Geometry::SolidExtrude {
                     sketch_backed: true,

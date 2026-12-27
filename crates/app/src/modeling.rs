@@ -10,6 +10,7 @@ use crate::{State, files, preview::Projection, tabs::Tab};
 pub mod edge_treatment;
 pub mod extrude;
 mod linear_pattern;
+pub use linear_pattern::confirm as confirm_linear_pattern;
 pub mod parameters;
 pub mod placement;
 pub mod sketch_faces;
@@ -23,9 +24,11 @@ pub struct ModelUi {
     solids_open: bool,
     pub snap_disabled: bool,
     grid_snap_disabled: bool,
+    guides_on: bool,
     pub hidden_bodies: BTreeSet<String>,
     box_bodies: BTreeSet<String>,
     pub filleted_bodies: BTreeSet<String>,
+    pub finished_cap_bodies: BTreeSet<String>,
     edge_treatment: Option<edge_treatment::Draft>,
     hidden_sketches: BTreeSet<String>,
     visibility_revision: Option<crate::document::Revision>,
@@ -239,6 +242,11 @@ pub fn sync_visibility(tab: &mut Tab) -> bool {
             )
         })
         .map(|feature| feature.body.id.clone())
+        .collect();
+    tab.model_ui.finished_cap_bodies = model
+        .bodies()
+        .filter(|f| f.uses_finished_cap(&model))
+        .map(|f| f.body.id.clone())
         .collect();
     let bodies = model
         .features
@@ -611,6 +619,18 @@ pub fn selection_badge(tab: &Tab, kit: &Kit) -> Option<El> {
     )
 }
 
+fn tool_panel_position([x, y]: [f32; 2], [width, height]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
+    let left = if x + 19. + w <= width {
+        x + 19.
+    } else {
+        x - 19. - w
+    };
+    [
+        left.clamp(0., (width - w).max(0.)),
+        (y - 20.).clamp(0., (height - h).max(0.)),
+    ]
+}
+
 fn tools(tab: &Tab, kit: &Kit) -> El {
     let id = tab.id;
     let rail = || {
@@ -634,8 +654,11 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         return dock.child(linear_pattern::controls(tab, kit, draft));
     }
     if let Some(draft) = edge_treatment::current(tab) {
-        return dock
-            .child(edge_treatment::controls(tab, kit, draft).key("model-edge-treatment-controls"));
+        return dock.children(
+            edge_treatment::floating_axis(tab)
+                .is_none()
+                .then(|| edge_treatment::controls(tab, kit, draft)),
+        );
     }
     dock = dock.child(
         action("Sketch", Glyph::Face)
@@ -789,7 +812,7 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .build(kit, "model-extrude"),
         );
     }
-    if solid_selection::one_face_selected(tab) {
+    if solid_selection::face_selection(tab).is_some() {
         dock = dock.child(
             action("Extrude", Glyph::Extrude)
                 .on_press(move |state: &mut State, tx: &mut Tx| {
@@ -829,9 +852,9 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             let seed = target.binding.clone();
             dock = dock.child(
                 action("Linear Pattern", Glyph::Pattern)
-                    .on_press(move |s: &mut State| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         if let Some(tab) = s.tabs.get_mut(id) {
-                            linear_pattern::start(tab, &seed);
+                            linear_pattern::start(tab, &seed, tx);
                         }
                     })
                     .build(kit, "model-linear-pattern"),
@@ -1546,6 +1569,14 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
     let theme = tok::theme(true);
     let id = tab.id;
     let mut list = col().w_full().gap(7.0);
+    if tab.preview.has_history_error() {
+        list = list.child(
+            Button::new("Retry Preview")
+                .on_press(|state: &mut State, tx: &mut Tx| state.render.request(&state.tabs, tx))
+                .build(kit)
+                .key("history-retry-preview"),
+        );
+    }
     if let Ok(model) = model::read(&tab.document.edit.text) {
         let mut steps = Vec::new();
         for (i, sketch) in model.sketches.iter().enumerate() {
@@ -1562,6 +1593,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!("Sketch · {}", sketch.item.name),
+                tab.preview.step_issues.contains_key(binding),
                 kit,
             ));
             if open {
@@ -1614,22 +1646,19 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 let name = model
                     .by_binding(target)
                     .map_or(target.as_str(), |f| f.body.name.as_str());
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || results.clone().any(|f| {
                         tab.preview
                             .message
                             .contains(&format!("Split [{}]", f.binding))
-                    }) {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                    });
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-split-{binding}"),
                     open,
-                    &format!("{warning}Split · {name}"),
+                    &format!("Split · {name}"),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1679,7 +1708,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     }
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1695,22 +1724,18 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 if *removed {
                     continue;
                 }
-                let warning = if issue.is_some()
+                let warning = issue.is_some()
                     || tab
                         .preview
                         .message
-                        .contains(&format!("{} [{binding}]", op.label()))
-                {
-                    "⚠ "
-                } else {
-                    ""
-                };
+                        .contains(&format!("{} [{binding}]", op.label()));
                 let mut step = col().w_full().gap(4.0).child(step_header(
                     id,
                     binding,
                     &format!("history-{}-{binding}", op.call()),
                     open,
-                    &format!("{warning}{} · {}", op.label(), feature.body.name),
+                    &format!("{} · {}", op.label(), feature.body.name),
+                    warning,
                     kit,
                 ));
                 if open {
@@ -1747,7 +1772,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                         );
                 }
                 if let Some(issue) = issue {
-                    step = step.child(issue_label(issue));
+                    step = step.child(issue_label(kit, issue));
                 }
                 steps.push((feature.declaration.start, step));
                 continue;
@@ -1766,11 +1791,16 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 &key,
                 open,
                 &format!(
-                    "{}{} · {}",
-                    if issue.is_some() { "⚠ " } else { "" },
+                    "{} · {}{}",
                     feature.operation(),
-                    feature.body.name
+                    feature.body.name,
+                    if model.treatment_suppression(binding) == Some(true) {
+                        " (suppressed)"
+                    } else {
+                        ""
+                    }
                 ),
+                issue.is_some(),
                 kit,
             ));
             if open {
@@ -1944,10 +1974,21 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                     } => "Rounded body",
                     _ => "New Body",
                 };
+                let suppression = model.treatment_suppression(binding);
+                let result = if suppression == Some(true) {
+                    "Unchanged input body"
+                } else {
+                    result
+                };
                 step = step.child(result_panel(kit, feature, result));
+                if let Some(suppressed) = suppression {
+                    step = step.child(treatment_history_actions(
+                        tab, kit, &model, binding, suppressed,
+                    ));
+                }
             }
             if let Some(issue) = issue {
-                step = step.child(issue_label(issue));
+                step = step.child(issue_label(kit, issue));
                 if !issue.blocked
                     && let model::Geometry::Extrude {
                         sketch,
@@ -2069,10 +2110,74 @@ fn drawer(kit: &Kit, key: &str, title: &str, width: f32, close: El, content: El)
     kit.elevate(pane, &kit.elevation.floating)
 }
 
-fn issue_label(issue: &scadence_openscad::StepIssue) -> El {
+fn issue_label(kit: &Kit, issue: &scadence_openscad::StepIssue) -> El {
     text(&issue.message)
         .font(type_::BODY)
-        .color(tok::theme(true).text_secondary)
+        .color(kit.c.danger.fg)
+        .wrap()
+}
+
+fn treatment_history_actions(
+    tab: &Tab,
+    kit: &Kit,
+    model: &model::Model,
+    binding: &str,
+    suppressed: bool,
+) -> El {
+    let tab_id = tab.id;
+    let edit_button = |label, key, remove| {
+        let binding = binding.to_owned();
+        Button::new(label)
+            .on_press(move |state: &mut State, tx: &mut Tx| {
+                let Some(tab) = state.tabs.get_mut(tab_id) else {
+                    return;
+                };
+                let change = model::read(&tab.document.edit.text)
+                    .ok()
+                    .and_then(|current| {
+                        if remove {
+                            current
+                                .removable_treatment(&binding)
+                                .map(|range| (range, String::new()))
+                        } else {
+                            current.treatment_toggle(&tab.document.edit.text, &binding)
+                        }
+                    });
+                if let Some((range, replacement)) = change {
+                    cancel_tools(tab);
+                    let edit = &mut tab.document.edit;
+                    edit.set_selection(range.start, range.end);
+                    edit.insert_user(&replacement);
+                    if remove {
+                        tab.model_ui.open_history = None;
+                    }
+                    tab.model_ui.error = None;
+                    files::sync_title(state, tx);
+                }
+            })
+            .build(kit)
+            .key(key)
+    };
+    let mut actions = col()
+        .gap(4.)
+        .key("history-treatment-actions")
+        .child(edit_button(
+            if suppressed { "Resume" } else { "Suppress" },
+            "history-suppress-step",
+            false,
+        ));
+    if model.removable_treatment(binding).is_some() {
+        actions = actions.child(edit_button("Remove Step", "history-remove-step", true));
+    } else {
+        actions = actions.child(
+            text("Later steps use this result. Suppress it instead.")
+                .font(type_::BODY)
+                .color(kit.c.text_muted)
+                .wrap()
+                .key("history-remove-in-use"),
+        );
+    }
+    actions
 }
 
 fn step_header(
@@ -2081,10 +2186,12 @@ fn step_header(
     key: &str,
     open: bool,
     name: &str,
+    warning: bool,
     kit: &Kit,
 ) -> El {
+    let icon_key = format!("{key}-error");
     let binding = binding.to_owned();
-    Button::new(name)
+    let button = Button::new(name)
         .expanded(open)
         .on_press(move |state: &mut State| {
             if let Some(tab) = state.tabs.get_mut(id) {
@@ -2097,7 +2204,17 @@ fn step_header(
         .build(kit)
         .justify_start()
         .w_full()
-        .key(key)
+        .key(key);
+    if warning {
+        row()
+            .w_full()
+            .items_center()
+            .gap(5.)
+            .child(text("⚠").color(kit.c.danger.fg).key(icon_key))
+            .child(button)
+    } else {
+        button
+    }
 }
 
 fn property(tab: &Tab, kit: &Kit, model: &model::Model, field: Field, label: &'static str) -> El {

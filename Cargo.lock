@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "scadence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "rune",
@@ -1670,14 +1670,14 @@ dependencies = [
 
 [[package]]
 name = "scadence-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "scadence-language",
 ]
 
 [[package]]
 name = "scadence-language"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tree-sitter-highlight",
  "tree-sitter-openscad-ng",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "scadence-openscad"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "openrscad-eval",
  "openrscad-geom",
@@ -1698,11 +1698,11 @@ dependencies = [
 
 [[package]]
 name = "scadence-viewport"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "scadence-workspace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "scadence-editor",
  "tempfile",

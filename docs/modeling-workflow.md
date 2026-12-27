@@ -10,6 +10,29 @@ This guide describes the intended interaction, not the current implementation or
 - Entering Sketching aligns the camera face-on and shows **Exit Sketching**, the active sketch and plane, and the drawing tools. It does not write an empty sketch. The first completed drawing creates the sketch and drawing in one undoable edit; every later drawing is its own edit within that sketch.
 - **Exit Sketching** returns to the Modeling toolbar and keeps the view. **Escape** cancels an unfinished drawing first, then exits when there is no draft. Neither action discards committed drawings.
 
+## Confirming viewport tools
+
+Drag the arrow on a supported solid face or sketch region to start Extrude.
+Pull a solid face outward or push it inward. The Chamfer/Fillet handle follows
+the most recently picked edge that is still selected. Dragging the Extrude
+arrow from a selection starts at zero.
+
+Tool dimensions are editable and have minus and plus buttons. Put the field
+beside the handle when a tool has one. The buttons adjust the draft without
+committing it; typed values stay exact.
+
+Draft tools use keyboard confirmation rather than Apply and Cancel buttons.
+Keep the draft panels free of shortcut reminders.
+**Enter** confirms a valid current draft. **Tab** goes to the next editable
+field and confirms only from the last field; **Shift+Tab** moves backward
+without confirming. **Esc** cancels the draft. An invalid or pending preview
+stays open and explains why it cannot be committed. Clicks outside the input,
+changing the selection, orbiting, and panning never commit the draft.
+
+While a tool previews changes, the viewport render badge continues to show
+the last committed model. A tool can show a relevant error or explain why
+confirmation must wait, but draft rebuilds do not change the render statistics.
+
 ## Drawing tools
 
 Start with **Line**, **Rectangle**, and **Slot**. **L** arms Line, **R** arms Rectangle, and **S** arms Slot. Line commits each segment independently and starts the next at its linked endpoint. Escape ends the chain without removing committed segments; Line stays armed to start another chain. Sketch shortcuts apply over the viewport, not while typing in Code or a field. Show the keycap beside each available tool’s name. Tools that are not implemented do not appear in the toolbar.

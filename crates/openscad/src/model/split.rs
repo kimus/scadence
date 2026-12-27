@@ -201,12 +201,15 @@ fn bounds_expression<'a>(
             Geometry::Extrude {
                 sketch, distance, ..
             } => {
-                break model
-                    .sketch(sketch)
-                    .unwrap()
-                    .bounds_fields()
-                    .chain([distance])
-                    .collect();
+                let sketch = model.sketch(sketch).unwrap();
+                if sketch.attachment.is_some() {
+                    reach.extend(
+                        sketch
+                            .world_translation(model, source)
+                            .map(|p| format!("abs({p})")),
+                    );
+                }
+                break sketch.bounds_fields().chain([distance]).collect();
             }
             Geometry::Cylinder { at, radius, height } => {
                 break at.iter().chain([radius, height]).collect();

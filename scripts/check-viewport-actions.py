@@ -90,6 +90,11 @@ with tempfile.TemporaryDirectory() as directory:
     selection = start + [orbit, event(1.39, "tap", x=cx, y=cy)]
     picked = run(tmp, "picked", selection, 1.6)
     assert element(picked, "model-solid-selection")["text"] == "1 sketch region"
+    assert element(picked, "model-extrude-arrow") and absent(picked, "model-extrude-distance")
+    ax, ay = center(element(picked, "model-extrude-arrow")["rect"])
+    sideways = event(1.65, "drag", x=ax, y=ay, dx=25, dy=0, dur=.27)
+    zero = run(tmp, "start-drag-at-zero", selection + [sideways], 2.45)
+    assert distance(zero) == 0 and absent(zero, "model-item-body")
     draft_steps = selection + [tap(1.65, "model-extrude")]
     draft = run(tmp, "draft", draft_steps + [menu(2.35, "file-save")], 2.85)
     arrow = center(element(draft, "model-extrude-arrow")["rect"])
@@ -98,6 +103,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert distance(draft) == 10
     assert absent(draft, "model-extrude-status")
     assert absent(draft, "model-apply-extrude") and absent(draft, "model-cancel-extrude")
+    assert not any("Tab to apply" in (e.get("text") or "") for e in draft)
     assert absent(draft, "model-item-body") and model.read_text() == source
     stepped = run(tmp, "step-distance", draft_steps + [tap(2.15, "model-extrude-distance-up")], 2.65)
     assert distance(stepped) == 12 and absent(stepped, "model-item-body")
@@ -110,7 +116,8 @@ with tempfile.TemporaryDirectory() as directory:
                             event(2.3, "paste", text="18")]
     focused = run(tmp, "focused-distance", typing, 2.85)
     assert distance(focused) == 18 and absent(focused, "model-extrude-status")
-    assert math.dist(center(element(focused, "model-extrude-arrow")["rect"]), arrow) < 1
+    assert math.dist(center(element(focused, "model-extrude-arrow")["rect"]),
+                     project(rect, [0, 0, 18], -.2, -.83)) < 1
 
     blurred = run(tmp, "blurred-distance", typing + [dict(t=2.6, focus_key="preview-surface")], 3.2)
     blurred_tip = center(element(blurred, "model-extrude-arrow")["rect"])

@@ -15,11 +15,15 @@ pub(super) enum Workspace {
         focused: Option<WorldPlane>,
     },
     Sketch(Box<Sketching>),
+    Attached {
+        sketches: Vec<String>,
+    },
 }
 
 pub(super) struct Sketching {
     id: Option<String>,
     plane: SketchPlane,
+    attachment: Option<model::FaceAttachment>,
     tool: Option<Tool>,
     start: Option<Point>,
     slot_axis: Option<[f64; 2]>,
@@ -41,6 +45,12 @@ struct Point {
     world: [f64; 3],
     source: String,
     kind: Option<model::face::SnapKind>,
+    feedback: Option<EdgeFeedback>,
+}
+
+struct EdgeFeedback {
+    span: [[f64; 3]; 2],
+    extension: bool,
 }
 
 impl Sketching {
@@ -151,14 +161,14 @@ pub(crate) fn grid_plane(tab: &Tab) -> SketchPlane {
     match tab.model_ui.workspace {
         Workspace::Sketch(_) => plane(tab),
         Workspace::Planes { hovered, focused } => world(hovered.or(focused).unwrap_or_default()),
-        Workspace::Modeling => SketchPlane::default(),
+        Workspace::Modeling | Workspace::Attached { .. } => SketchPlane::default(),
     }
 }
 
 fn world(orientation: WorldPlane) -> SketchPlane {
     SketchPlane {
         orientation,
-        origin: [0.; 3],
+        ..Default::default()
     }
 }
 
@@ -167,11 +177,19 @@ pub(super) fn snap_hover(tab: &Tab) -> Option<([f64; 3], model::face::SnapKind)>
     Some((hover.world, hover.kind?))
 }
 
-fn begin(tab: &mut Tab, id: Option<String>, plane: SketchPlane, tx: &mut Tx) {
+fn begin(
+    tab: &mut Tab,
+    id: Option<String>,
+    plane: SketchPlane,
+    attachment: Option<model::FaceAttachment>,
+    tx: &mut Tx,
+) {
     let is_existing = id.is_some();
+    let attached = attachment.is_some();
     tab.model_ui.workspace = Workspace::Sketch(Box::new(Sketching {
         id,
         plane,
+        attachment,
         tool: None,
         start: None,
         slot_axis: None,
@@ -180,34 +198,44 @@ fn begin(tab: &mut Tab, id: Option<String>, plane: SketchPlane, tx: &mut Tx) {
         shift: tx.mods().shift,
         dimensions: Default::default(),
     }));
-    crate::preview::face_plane(tab, is_existing, plane);
+    crate::preview::face_plane(tab, is_existing, attached, plane);
     solid_selection::clear(tab);
     tx.focus("preview-surface", false);
 }
 
+fn open_sketch(tab: &mut Tab, sketch: &model::Sketch, tx: &mut Tx) {
+    let plane = if sketch.origin.is_some() || sketch.attachment.is_some() {
+        let Some(outline) = sketch_faces::outline(tab, &sketch.item.id) else {
+            tab.model_ui.error =
+                Some("The sketch plane is not available in the current preview.".into());
+            return;
+        };
+        outline.plane
+    } else {
+        world(sketch.orientation)
+    };
+    begin(
+        tab,
+        Some(sketch.item.id.clone()),
+        plane,
+        sketch.attachment.clone(),
+        tx,
+    );
+}
+
 pub(super) fn enter(tab: &mut Tab, tx: &mut Tx) {
-    let selected = tab.model_ui.selection.sketch_target().and_then(|id| {
-        let model = model::read(&tab.document.edit.text).ok()?;
-        model
-            .sketch(id)
-            .map(|s| (s.item.id.clone(), s.orientation, s.origin.is_some()))
-    });
+    let model = model::read(&tab.document.edit.text).ok();
+    let selected = tab
+        .model_ui
+        .selection
+        .sketch_target()
+        .and_then(|id| model.as_ref()?.sketch(id));
     cancel_tools(tab);
     tab.model_ui.error = None;
-    if let Some((id, orientation, offset)) = selected {
-        let plane = if offset {
-            let Some(outline) = sketch_faces::outline(tab, &id) else {
-                tab.model_ui.error =
-                    Some("The sketch plane is not available in the current preview.".into());
-                return;
-            };
-            outline.plane
-        } else {
-            world(orientation)
-        };
-        begin(tab, Some(id), plane, tx);
+    if let Some(sketch) = selected {
+        open_sketch(tab, sketch, tx);
     } else if let Some(orientation) = crate::preview::facing_plane(tab) {
-        begin(tab, None, world(orientation), tx);
+        begin(tab, None, world(orientation), None, tx);
     } else {
         tab.model_ui.workspace = Workspace::Planes {
             hovered: None,
@@ -215,6 +243,47 @@ pub(super) fn enter(tab: &mut Tab, tx: &mut Tx) {
         };
         tx.focus(plane_key(WorldPlane::Xy), false);
     }
+}
+
+fn space(tab: &mut Tab, tx: &mut Tx) -> bool {
+    if !solid_selection::idle(tab) {
+        return false;
+    }
+    let Ok(model) = model::read(&tab.document.edit.text) else {
+        return false;
+    };
+    if let Some(sketch) = tab
+        .model_ui
+        .selection
+        .sketch_target()
+        .and_then(|id| model.sketch(id))
+    {
+        cancel_tools(tab);
+        tab.model_ui.error = None;
+        open_sketch(tab, sketch, tx);
+        return true;
+    }
+    let Some((attachment, plane)) = solid_selection::box_attachment(tab, &model) else {
+        return false;
+    };
+    let attached: Vec<_> = model
+        .sketches
+        .iter()
+        .filter(|sketch| sketch.attachment.as_ref() == Some(&attachment))
+        .collect();
+    cancel_tools(tab);
+    tab.model_ui.error = None;
+    match attached.as_slice() {
+        [] => begin(tab, None, plane, Some(attachment), tx),
+        [sketch] => open_sketch(tab, sketch, tx),
+        many => {
+            tab.model_ui.workspace = Workspace::Attached {
+                sketches: many.iter().map(|s| s.item.id.clone()).collect(),
+            };
+            tx.focus_when_shown("sketch-attached-0", false);
+        }
+    }
+    true
 }
 
 pub fn escape(tab: &mut Tab, tx: &mut Tx) -> bool {
@@ -239,6 +308,15 @@ fn arm(tab: &mut Tab, tool: Tool, tx: &mut Tx) {
 }
 
 pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused() == Some("preview-surface")
+        && !tx.key_repeat()
+        && !event.mods.cmd
+        && !event.mods.ctrl
+        && !event.mods.alt
+        && matches!(&event.key, Key::Text(s) if s == " ")
+    {
+        return space(tab, tx);
+    }
     if matches!(tab.model_ui.workspace, Workspace::Planes { .. })
         && event.key == Key::Enter
         && !tx.key_repeat()
@@ -246,20 +324,30 @@ pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
             .into_iter()
             .find(|&p| tx.focused() == Some(plane_key(p)))
     {
-        begin(tab, None, world(orientation), tx);
+        begin(tab, None, world(orientation), None, tx);
         return true;
     }
-    if !editing(tab) || tx.focused() != Some("preview-surface") || tx.key_repeat() {
+    if !editing(tab) || tx.key_repeat() || event.mods.cmd || event.mods.ctrl || event.mods.alt {
         return false;
     }
-    if event.mods.cmd || event.mods.ctrl || event.mods.alt {
+    if event.key == Key::Tab
+        && !event.mods.shift
+        && dimensions_visible(tab)
+        && tx.focused() == Some(DIMENSIONS[1])
+    {
+        if commit(tab) {
+            tx.focus("preview-surface", false);
+        }
+        return true;
+    }
+    if tx.focused() != Some("preview-surface") {
         return false;
     }
     match &event.key {
         Key::Text(s) if s.eq_ignore_ascii_case("l") => arm(tab, Tool::Line, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("r") => arm(tab, Tool::Rectangle, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("s") => arm(tab, Tool::Slot, tx),
-        Key::Tab if dimensions_visible(tab) => tx.focus(DIMENSIONS[0], false),
+        Key::Tab if !event.mods.shift && dimensions_visible(tab) => tx.focus(DIMENSIONS[0], false),
         _ => return false,
     }
     true
@@ -271,6 +359,31 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
     match &tab.model_ui.workspace {
         Workspace::Modeling => rail,
         Workspace::Planes { .. } => rail.child(exit_button(kit, id, "Cancel", None)),
+        Workspace::Attached { sketches } => {
+            rail = rail.child(exit_button(kit, id, "Cancel", Some("Esc")));
+            if let Ok(model) = model::read(&tab.document.edit.text) {
+                for (i, sketch) in sketches
+                    .iter()
+                    .filter_map(|id| model.sketch(id))
+                    .enumerate()
+                {
+                    let sketch_id = sketch.item.id.clone();
+                    rail = rail.child(
+                        action(&sketch.item.name, Glyph::Face)
+                            .on_press(move |state: &mut State, tx: &mut Tx| {
+                                if let Some(tab) = state.tabs.get_mut(id)
+                                    && let Ok(model) = model::read(&tab.document.edit.text)
+                                    && let Some(sketch) = model.sketch(&sketch_id)
+                                {
+                                    open_sketch(tab, sketch, tx);
+                                }
+                            })
+                            .build(kit, &format!("sketch-attached-{i}")),
+                    );
+                }
+            }
+            rail
+        }
         Workspace::Sketch(s) => {
             let name =
                 s.id.as_deref()
@@ -279,10 +392,14 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                         Some(m.sketch(id)?.item.name.clone())
                     })
                     .unwrap_or_else(|| "New Sketch".into());
+            let plane_label = s.attachment.as_ref().map_or_else(
+                || s.plane.orientation.label().into(),
+                |a| format!("{} face", a.face.name()),
+            );
             rail = rail
                 .child(exit_button(kit, id, "Exit Sketching", Some("Esc")))
                 .child(
-                    text(format!("{name} · {}", s.plane.orientation.label()))
+                    text(format!("{name} · {plane_label}"))
                         .font(type_::BODY)
                         .color(kit.c.text_muted)
                         .key("sketch-active-plane"),
@@ -332,7 +449,19 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                     .build(kit)
                     .key("sketch-grid-snap"),
             );
-            rail
+            rail.child(
+                Button::new("Snap to Guides")
+                    .pressed(tab.model_ui.guides_on)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(tab) = s.tabs.get_mut(id) {
+                            tab.model_ui.guides_on = !tab.model_ui.guides_on;
+                            refresh_pointer(tab);
+                            tx.focus("preview-surface", false);
+                        }
+                    })
+                    .build(kit)
+                    .key("sketch-guide-snap"),
+            )
         }
     }
 }
@@ -493,9 +622,15 @@ fn commit(tab: &mut Tab) -> bool {
     };
     let id = s.id.clone();
     let orientation = s.plane.orientation;
-    let Some((new_id, key)) =
-        sketch_faces::add_drawing(tab, id.as_deref(), orientation, prefix, &drawing)
-    else {
+    let attachment = s.attachment.clone();
+    let Some((new_id, key)) = sketch_faces::add_drawing(
+        tab,
+        id.as_deref(),
+        orientation,
+        attachment.as_ref(),
+        prefix,
+        &drawing,
+    ) else {
         return false;
     };
     let s = current_mut(tab).unwrap();
@@ -680,7 +815,7 @@ pub fn plane_picker(tab: &Tab, size: [f32; 2]) -> Option<El> {
                     if let Some(plane) = picked
                         && let Some(tab) = s.tabs.get_mut(id)
                     {
-                        begin(tab, None, world(plane), tx);
+                        begin(tab, None, world(plane), None, tx);
                     }
                 }),
         );
@@ -699,6 +834,7 @@ fn plane_hover(state: &mut State, id: crate::tabs::TabId, next: Option<WorldPlan
 pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
     let label = match &tab.model_ui.workspace {
         Workspace::Planes { .. } => "Select a plane to start sketching.",
+        Workspace::Attached { .. } => "Choose a sketch on this face.",
         Workspace::Sketch(s) => match (s.tool?, s.start.is_some()) {
             (Tool::Line, false) => "Click the start point.",
             (Tool::Line, true) => "Click the end point.",
@@ -711,9 +847,7 @@ pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
             }
         },
         Workspace::Modeling => {
-            if !solid_selection::one_face_selected(tab) {
-                return None;
-            }
+            solid_selection::face_selection(tab)?;
             return tab
                 .model_ui
                 .extrude_face_hint
@@ -755,7 +889,7 @@ pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
         .radius(6.)
         .fill(kit.c.layer_01)
         .pin(
-            Some((x + 16.).clamp(0., (viewport[0] - 192.).max(0.))),
+            Some((x + 16.).clamp(0., (viewport[0] - 270.).max(0.))),
             Some((y + 16.).clamp(42., (viewport[1] - 72.).max(42.))),
             None,
             None,
@@ -768,6 +902,44 @@ pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
     };
     for (i, label) in labels.into_iter().enumerate() {
         let n = s.preview_dimensions()[i];
+        let caption = format!("{tool} {label} in millimeters");
+        let value = if s.dimensions[i].text.trim().is_empty() {
+            Some(n)
+        } else {
+            s.dimensions[i].text.trim().parse::<f64>().ok()
+        };
+        let step = snapping::grid_step(tab).unwrap_or(1.);
+        let next = [-step, step].map(|delta| {
+            let next = value? + delta;
+            (next.is_finite() && next > 0.).then_some(next)
+        });
+        let input = TextInput::new(&s.dimensions[i])
+            .label(&caption)
+            .placeholder(format!("{} mm", coordinates::display(n)))
+            .on_edit_opt(move |s: &mut State| {
+                Some(&mut current_mut(s.tabs.get_mut(id)?)?.dimensions[i])
+            })
+            .on_submit(move |s: &mut State, tx: &mut Tx| {
+                if s.tabs.get_mut(id).is_some_and(commit) {
+                    files::sync_title(s, tx);
+                    tx.focus("preview-surface", false);
+                }
+            });
+        let input = parameters::stepped_input(
+            input,
+            kit,
+            &caption,
+            DIMENSIONS[i],
+            next,
+            move |s: &mut State, _: &mut Tx, value: f64| {
+                if let Some(sketch) = s.tabs.get_mut(id).and_then(current_mut) {
+                    sketch.dimensions[i] = TextEdit::new(value.to_string());
+                }
+            },
+        )
+        .build(kit)
+        .w(126.)
+        .key(DIMENSIONS[i]);
         fields = fields.child(
             col()
                 .key(DIMENSIONS[i].to_owned() + "-label")
@@ -777,23 +949,7 @@ pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
                         .font(rune::TextStyle::new(11., 400.))
                         .color(kit.c.text_muted),
                 )
-                .child(
-                    TextInput::new(&s.dimensions[i])
-                        .label(format!("{tool} {label} in millimeters"))
-                        .placeholder(format!("{} mm", coordinates::display(n)))
-                        .on_edit_opt(move |s: &mut State| {
-                            Some(&mut current_mut(s.tabs.get_mut(id)?)?.dimensions[i])
-                        })
-                        .on_submit(move |s: &mut State, tx: &mut Tx| {
-                            if s.tabs.get_mut(id).is_some_and(commit) {
-                                files::sync_title(s, tx);
-                                tx.focus("preview-surface", false);
-                            }
-                        })
-                        .build(kit)
-                        .w(84.)
-                        .key(DIMENSIONS[i]),
-                ),
+                .child(input),
         );
     }
     Some(fields)
@@ -855,10 +1011,33 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
     }
     if let Some(hover) = &s.hover {
         let [x, y] = projection.screen(hover.world);
-        let white = Color::srgb(0xffffff);
-        shape = shape
-            .stroke(vec![[x - 6., y], [x + 6., y]], 1., white)
-            .stroke(vec![[x, y - 6.], [x, y + 6.]], 1., white);
+        if let Some(guide) = &hover.feedback {
+            let purple = Color::srgb(0xc398f2);
+            let ink = if guide.extension { purple } else { orange };
+            if let Some((span, _)) = projection.segment(guide.span) {
+                shape = shape.stroke(span.map(|p| projection.screen(p)).to_vec(), 1.6, ink);
+            }
+            let ring = (0..=24)
+                .map(|i| {
+                    let t = i as f32 * std::f32::consts::TAU / 24.;
+                    [x + 6. * t.cos(), y + 6. * t.sin()]
+                })
+                .collect::<Vec<_>>();
+            shape = shape.stroke(ring, 1.5, purple).fill(
+                vec![
+                    [x - 2., y - 2.],
+                    [x + 2., y - 2.],
+                    [x + 2., y + 2.],
+                    [x - 2., y + 2.],
+                ],
+                purple,
+            );
+        } else {
+            let white = Color::srgb(0xffffff);
+            shape = shape
+                .stroke(vec![[x - 6., y], [x + 6., y]], 1., white)
+                .stroke(vec![[x, y - 6.], [x, y + 6.]], 1., white);
+        }
     }
     shape
 }

@@ -239,15 +239,11 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
 
 fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width: f32) -> El {
     let theme = tok::theme(true);
-    let stale = tab
-        .preview
-        .latest
-        .as_ref()
-        .is_some_and(|(revision, _)| *revision != tab.render_revision() || tab.preview.failed);
+    let stale = tab.preview.latest.as_ref().is_some_and(|(revision, _)| {
+        *revision != tab.render_revision() || tab.preview.failed || tab.preview.stale_bodies
+    });
     let open = state.render_log_open;
-    let status = if modeling::extrude::current(tab).is_some() {
-        ""
-    } else if state.render.busy() {
+    let status = if state.render.committed_busy() {
         "Rendering…"
     } else if tab.preview.failed {
         "Render failed"
@@ -462,7 +458,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                     .then(|| modeling::left_overlay(tab, kit, size[0])),
             )
             .children(modeling::extrude::overlay(tab, kit, size))
-            .children(modeling::edge_treatment::overlay(tab, size))
+            .children(modeling::edge_treatment::overlay(tab, kit, size))
             .children(modeling::snapping::overlay(tab, kit, size))
             .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))
@@ -482,7 +478,7 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     if event.key == rune::Key::Escape {
-        if modeling::extrude::current(tab).is_some() {
+        if modeling::extrude::current(tab).is_some() || modeling::edge_treatment::active(tab) {
             return modeling::cancel_tools(tab);
         }
         return std::mem::take(&mut tab.camera.appearance_open)
@@ -503,23 +499,55 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if modeling::workspace::key(tab, event, tx) {
+        files::sync_title(state, tx);
         return true;
     }
-    if matches!(event.key, rune::Key::Enter | rune::Key::Tab)
-        && !tx.key_repeat()
-        && modeling::extrude::current(tab).is_some()
-    {
-        if modeling::extrude::commit(tab) {
-            files::sync_title(state, tx);
+    let confirm = matches!(event.key, rune::Key::Enter | rune::Key::Tab)
+        && !event.mods.shift
+        && !event.mods.cmd
+        && !event.mods.ctrl
+        && !event.mods.alt
+        && !tx.key_repeat();
+    if confirm {
+        let local = |scope| {
+            tx.focused_path()
+                .is_some_and(|path| path.split('/').any(|key| key == scope))
+        };
+        let viewport = tx.focused().is_none_or(|key| key == "preview-surface");
+        if modeling::extrude::current(tab).is_some()
+            && (viewport
+                || local("model-extrude-distance")
+                || local("model-extrude-arrow")
+                || local("model-extrude-results"))
+        {
+            if event.key == rune::Key::Tab
+                && !local("model-extrude-results")
+                && modeling::extrude::focus_result(tab, tx)
+            {
+                return true;
+            }
+            if modeling::extrude::commit(tab) {
+                files::sync_title(state, tx);
+            }
+            return true;
         }
-        return true;
-    }
-    if event.key == rune::Key::Enter && !tx.key_repeat() {
-        if modeling::workspace::enter_dimension(tab, tx) {
+        if modeling::edge_treatment::active(tab)
+            && (viewport
+                || local("model-edge-treatment-controls")
+                || local("model-edge-treatment-handle"))
+        {
+            return modeling::edge_treatment::apply(state, tx);
+        }
+        let pattern = (event.key == rune::Key::Enter
+            && (viewport || local("model-linear-pattern-controls")))
+            || (event.key == rune::Key::Tab && local("model-pattern-spacing-2"));
+        if event.key == rune::Key::Enter && modeling::workspace::enter_dimension(tab, tx) {
             files::sync_title(state, tx);
             return true;
         }
-        return modeling::edge_treatment::apply(state, tx);
+        if pattern {
+            return modeling::confirm_linear_pattern(state, tx);
+        }
     }
     false
 }

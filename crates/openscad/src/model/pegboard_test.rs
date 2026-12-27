@@ -297,6 +297,165 @@ const lip = chamfer(pocket, { rim: { cut: pocket, index: [0,0], end: "start" }, 
 }
 
 #[test]
+fn bevel_and_fillet_the_four_top_seams_of_a_slotted_sketch_extrusion() {
+    let sketch = r#"// scadence-model:1
+const slot_y = 12;
+const outline = sketch({ drawings: {
+    plate: rectangle({ at: [0,0], size: [40,25] }),
+    opening: slot({ at: [20,slot_y], width: 6, length: 18, angle: 0 }),
+} });
+"#;
+    let preview = crate::render_model(sketch, None).result.unwrap();
+    let topo = preview.outline[0].topology.as_ref().unwrap();
+    let region = topo.face_at([4., 4.]).unwrap();
+    let paths = topo.boundary(&[region].into()).unwrap();
+    let profile = super::face::selection_source("outline", &paths);
+    let source = format!("{sketch}const body = extrude({profile}, {{ distance: 6 }});\n");
+    let blank = crate::render_model(&source, None).result.unwrap();
+    assert!(!blank.sketch_walls.contains_key("body"));
+    let seams = blank.straight_seams["body"].iter().filter(|seam| {
+        matches!(&seam.reference, super::SeamRef::Sketch { cap: super::BoxFace::Top, wall } if wall[0].starts_with("plate."))
+    }).map(|seam| seam.reference.source()).collect::<Vec<_>>();
+    assert_eq!(seams.len(), 4);
+    for (tool, field) in [("chamfer", "distance"), ("fillet", "radius")] {
+        let treatment = format!(
+            "const finished = {tool}(body, {{ seams: [{}], {field}: 1.25 }});\n",
+            seams.join(",")
+        );
+        let code = format!("{source}{treatment}");
+        let out = crate::render_model(&code, None).result.unwrap();
+        assert!(
+            out.step_issues.is_empty() && out.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            out.step_issues
+        );
+        let mesh = &out.bodies[0].1;
+        for p in [[20., 0.4], [39.6, 12.], [20., 24.6], [0.4, 12.]] {
+            assert!(!cap_hits(mesh, p, 6.) && cap_hits(mesh, p, 0.));
+        }
+        assert_eq!(face_loops(mesh, 6.), 2);
+        assert!(!cap_hits(mesh, [20., 12.], 0.) && !cap_hits(mesh, [20., 12.], 6.));
+        assert_eq!(out.slot_rims["body"].len(), 1);
+        let rim = out.slot_rims["body"][0].reference.source();
+        assert_eq!(rim, "{ extrusion: body, drawing: \"opening\" }");
+        let both =
+            format!("{code}const eased = {tool}(finished, {{ rim: {rim}, {field}: 0.6 }});\n");
+        let inner = crate::render_model(&both, None).result.unwrap();
+        assert!(
+            inner.step_issues.is_empty() && inner.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            inner.step_issues
+        );
+        let mesh = &inner.bodies[0].1;
+        assert!(!cap_hits(mesh, [20., 15.3], 6.) && cap_hits(mesh, [20., 15.3], 0.));
+        assert_eq!(face_loops(mesh, 6.), 2);
+        let edge = inner.straight_seams["body"].iter().find(|seam| {
+            matches!(&seam.reference, super::SeamRef::SketchCorner { walls } if walls[0][0]=="plate.bottom" && walls[1][0]=="plate.right")
+        }).unwrap();
+        assert!((edge.ends[0][2]).abs() < 1e-5 && edge.ends[1][2] < 6.);
+        let corner = format!(
+            "{both}const soften = {tool}(eased, {{ seam: {}, {field}: 0.75 }});\n",
+            edge.reference.source()
+        );
+        let rounded_corner = crate::render_model(&corner, None).result.unwrap();
+        assert!(
+            rounded_corner.step_issues.is_empty() && rounded_corner.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            rounded_corner.step_issues
+        );
+        let mesh = &rounded_corner.bodies[0].1;
+        assert!(!cap_hits(mesh, [39.9, 0.1], 0.) && cap_hits(mesh, [39., 1.], 0.));
+        assert_eq!(face_loops(mesh, 6.), 2);
+        let interrupted = format!(
+            "{both}const notch = box({{ at: [39,-1,2], size:[2,2,1] }});\nconst cut = subtract(eased, notch);\nconst soften = {tool}(cut, {{ seam: {}, {field}: 0.75 }});",
+            edge.reference.source()
+        );
+        let broken = crate::render_model(&interrupted, None).result.unwrap();
+        assert!(
+            broken.step_issues["soften"]
+                .message
+                .contains("no longer matches")
+        );
+        let extended =
+            format!("{both}const raised = extrude(eased.face(\"top\"), {{ distance: 3 }});\n");
+        let raised = crate::render_model(&extended, None).result.unwrap();
+        assert!(
+            raised.step_issues.is_empty() && raised.diagnostics.is_empty(),
+            "{tool}: {:?}",
+            raised.step_issues
+        );
+        let mesh = &raised.bodies[0].1;
+        assert_eq!(face_loops(mesh, 9.), 2);
+        assert!(cap_hits(mesh, [4., 4.], 9.));
+        assert!(!cap_hits(mesh, [20., 15.3], 9.) && !cap_hits(mesh, [20., 0.4], 9.));
+        assert!(cap_hits(mesh, [20., 15.3], 0.) && cap_hits(mesh, [20., 0.4], 0.));
+        assert!(mesh.positions.iter().any(|p| (p[2] - 4.75).abs() < 1e-5));
+        let repl =
+            format!("{extended}const lower = extrude(raised.face(\"top\"), {{ distance: -1 }});\n");
+        let lower = crate::render_model(&repl, None).result.unwrap();
+        assert!(lower.step_issues.is_empty(), "{:?}", lower.step_issues);
+        assert_eq!(face_loops(&lower.bodies[0].1, 8.), 2);
+        for (face, axis, sign, boundary) in [("right", 0, 1., 40.), ("front", 1, -1., 0.)] {
+            let extended = format!(
+                "{both}const wider = extrude(eased.face(\"{face}\"), {{ distance: 3 }});\n"
+            );
+            let wider = crate::render_model(&extended, None).result.unwrap();
+            assert!(
+                wider.step_issues.is_empty() && wider.diagnostics.is_empty(),
+                "{tool} {face}: {:?}",
+                wider.step_issues
+            );
+            let mesh = &wider.bodies[0].1;
+            let limit = |mesh: &scadence_viewport::Mesh| {
+                mesh.positions
+                    .iter()
+                    .map(|p| p[axis] * sign)
+                    .fold(f32::NEG_INFINITY, f32::max)
+            };
+            let outer = limit(mesh);
+            assert!((outer - (boundary * sign + 3.)).abs() < 1e-5);
+            assert_eq!(face_loops(mesh, 6.), 2);
+            assert!(!cap_hits(mesh, [20., 12.], 0.) && !cap_hits(mesh, [20., 15.3], 6.));
+            assert!(
+                mesh.positions
+                    .iter()
+                    .filter(|p| (p[axis] * sign - outer).abs() < 1e-5)
+                    .all(|p| p[2] <= 4.75 + 1e-5)
+            );
+            let push = format!(
+                "{both}const narrower = extrude(eased.face(\"{face}\"), {{ distance: -2 }});\n"
+            );
+            let narrower = crate::render_model(&push, None).result.unwrap();
+            assert!(
+                narrower.step_issues.is_empty() && narrower.diagnostics.is_empty(),
+                "{tool} {face}: {:?}",
+                narrower.step_issues
+            );
+            let mesh = &narrower.bodies[0].1;
+            assert!((limit(mesh) - (boundary * sign - 2.)).abs() < 1e-5);
+            assert_eq!(face_loops(mesh, 6.), 2);
+        }
+        let renamed = both
+            .replace("opening:", "another:")
+            .replace("opening.", "another.");
+        let broken = crate::render_model(&renamed, None).result.unwrap();
+        assert!(
+            broken.step_issues["eased"]
+                .message
+                .contains("no longer matches")
+        );
+        let near_opening = crate::render_model(&code.replace("slot_y = 12", "slot_y = 4"), None)
+            .result
+            .unwrap();
+        assert!(
+            near_opening.step_issues["finished"]
+                .message
+                .contains("available setback")
+        );
+    }
+}
+
+#[test]
 fn diagonal_cap_wall_seam_survives_subtract_and_follows_sketch_resize() {
     let drawing = r#"// scadence-model:1
 const length = 24;

@@ -200,9 +200,12 @@ cuts. Click any top outside edge and choose **Select Outer Rim**, then
 choose **Chamfer** or **Fillet**. Treating the outside rim leaves
 the lower rim and slot openings unchanged. To treat one through-slot, click
 a top lip edge, choose **Select Slot Rim**, then choose **Chamfer** or
-**Fillet**. This follows the slot cutter and its pattern instance, without
-changing neighboring slots or the back opening. To treat just one rounded
-end of a slot, select its curve and choose **Chamfer** or **Fillet** directly.
+**Fillet**. This works for a Subtract cutter (including a pattern instance)
+or a complete Slot drawn as a hole in an XY sketch and extruded with the
+part. You can treat the inside lip after chamfering the outside edges.
+The treatment follows its source references without changing neighboring slots
+or the back opening. To treat just one rounded end, select its curve and choose
+**Chamfer** or **Fillet** directly.
 The cut stops where that end meets the straight sides. Arbitrary Boolean
 edges aren't treatment targets yet. The four original straight
 top seams of a rounded blank are an exception: select just one to use
@@ -210,8 +213,10 @@ top seams of a rounded blank are an exception: select just one to use
 planes and reports a broken reference if a cut interrupts the seam.
 Straight cap edges on a convex sketch extrusion, including diagonal edges
 that survive **Subtract**, also offer both tools. History keeps the cap and
-the named sketch boundary as the two face references. A straight edge
-created by a rectangular through-cut also works: select one lip edge to
+the named sketch boundary as the two face references. A right-angle outside
+corner between two straight sketch walls supports both tools, including when a
+top bevel has shortened the corner. A straight edge created by a rectangular
+through-cut also works: select one lip edge to
 Fillet or Chamfer it. The edit follows the panel cap and the named side
 of its cutter. **Shift-click** supported straight seams to treat them in
 one operation. A circular through-hole cut by a cylinder supports either
@@ -219,7 +224,10 @@ treatment on its top rim. **Select All Slot Rims** selects the intact slot
 openings on one body; the amount applies to all of them in one History step.
 
 On supported edge selections, drag the two-way handle **outward to Fillet**
-or **inward to Chamfer**. Crossing zero changes the operation. **Enter**
+or **inward to Chamfer**. Crossing zero changes the operation. While a box-edge
+or straight-seam treatment is open, click compatible edges on the same body
+to add or remove them without applying. The preview stays neutral and the
+selected edges remain highlighted. **Enter**
 applies the current valid preview, and **Esc** cancels. Click a face made
 by a treatment and choose **Edit Fillet** or **Edit Chamfer** to update
 that exact step, even if another treatment followed it. When a face can't
@@ -231,7 +239,10 @@ be tied to one step, use **History**. Selecting the whole body still offers
 On solids, hover to see a planar face's cyan perimeter. Click to select that
 face, or double-click to select its whole body. Cyan marks both hover and selection. **Shift-click** toggles a face;
 **Shift-double-click** adds the body to the current selection. These gestures
-only change selection, not the model.
+only change selection, not the model. Shift-click compatible faces on the
+same body to extrude them together. During an Extrude draft, click a face to
+add it or remove it from the draft. The faces share one signed distance and
+commit as one undoable edit.
 
 Select any full face of a rectangular solid (created by Box or by extruding
 a rectangle), a supported cap, or a straight side wall of a convex sketch
@@ -241,7 +252,12 @@ that would collapse or cross the outline is rejected.
 **Extrude** pulls it outward with a positive distance or pushes it inward
 with a negative distance. It resizes the selected body, keeps its item ID,
 and must leave some thickness. The saved face follows the box or sketch
-profile. Unsupported faces show a hint without changing the model.
+profile. On a finished XY sketch extrusion, pulling an axis-aligned outer
+face extends its actual outline, including any openings in that face. Existing
+chamfers or fillets stay where they were; pushing the face trims the finished
+body. To thicken the original profile and have its edge treatments follow the cap,
+edit the original **Extrude** step in History. Unsupported faces show a hint
+without changing the model.
 
 When the resized body overlaps exactly one other visible body, choose
 **New Body** (keep the bodies separate), **Union** (default), **Intersect**,
@@ -249,6 +265,21 @@ or **Subtract**. Subtract cuts the resized body without changing its neighbor.
 Touching faces alone don't count, and multiple overlaps leave the resize
 separate. Sketch-region Extrude still uses a positive distance and creates
 a new body.
+
+## Recover a failed History step
+
+A red dot on **History** signals a model error. Open it to see which step
+failed and which steps it blocked. If the body had already rendered, its
+last good geometry remains visible, marked **stale** and unavailable for
+new face or edge picks. Use **Retry Preview** to render again without saving
+or editing the file; the warning clears when the model renders successfully.
+
+For a failed **Chamfer** or **Fillet**, open the row and choose **Suppress**
+to pass through its input and keep the step for later. **Resume** tries the
+original treatment again. **Remove Step** deletes a treatment only when
+no later operation directly references its result. Both changes are undoable.
+If a saved edge no longer exists, fix the upstream geometry or, after removing
+the failed terminal treatment, reselect the intended edges and apply it again.
 
 ## Source format and item settings
 
