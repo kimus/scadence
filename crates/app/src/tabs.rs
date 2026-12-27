@@ -20,6 +20,8 @@ pub struct Tab {
     dependency_revision: u64,
     pub show_model_code: bool,
     pub model_ui: crate::modeling::ModelUi,
+    pub(crate) replay_boundary: Option<usize>,
+    pub(crate) movie_visual: crate::movie_presentation::Visual,
 }
 
 impl Tab {
@@ -28,7 +30,8 @@ impl Tab {
             self.id,
             self.document.revision(),
             self.customize.revision,
-            self.dependency_revision,
+            self.replay_boundary
+                .map_or(self.dependency_revision, |end| end as u64),
         )
     }
 
@@ -43,6 +46,8 @@ impl Tab {
             dependency_revision: 0,
             show_model_code: false,
             model_ui: crate::modeling::ModelUi::default(),
+            replay_boundary: None,
+            movie_visual: Default::default(),
         }
     }
 }
@@ -130,7 +135,7 @@ impl Tabs {
         self.push(Document::new_model());
     }
 
-    fn push(&mut self, document: Document) {
+    pub(super) fn push(&mut self, document: Document) {
         if let Some(tab) = self.entries.get_mut(self.active) {
             tab.document.edit.focused = false;
             tab.camera.appearance_open = false;

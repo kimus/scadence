@@ -1,10 +1,14 @@
 use rune::{Color, Key, KeyEvent};
 use rune_kit_core::{IconButtonVariant, TextInput};
-use scadence_openscad::model::{SketchPlane, WorldPlane};
+use scadence_openscad::model::{SketchPlane, WorldPlane, face::LineEditMode};
 
 use super::*;
 
 mod coordinates;
+mod guides;
+mod line_edit;
+
+pub use guides::poll as poll_guides;
 
 #[derive(Default)]
 pub(super) enum Workspace {
@@ -31,6 +35,8 @@ pub(super) struct Sketching {
     pointer: Option<([f32; 2], [f32; 2])>,
     shift: bool,
     dimensions: [TextEdit; 2],
+    guides: guides::Guides,
+    line_edit: Option<Result<line_edit::Preview, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,6 +44,7 @@ enum Tool {
     Line,
     Rectangle,
     Slot,
+    Edit(LineEditMode),
 }
 
 struct Point {
@@ -48,9 +55,9 @@ struct Point {
     feedback: Option<EdgeFeedback>,
 }
 
-struct EdgeFeedback {
-    span: [[f64; 3]; 2],
-    extension: bool,
+enum EdgeFeedback {
+    Edge([[f64; 3]; 2]),
+    Guides([Option<guides::Guide>; 2]),
 }
 
 impl Sketching {
@@ -59,7 +66,9 @@ impl Sketching {
         self.pointer = None;
         self.dimensions = Default::default();
         self.slot_axis = None;
-        self.start.take().is_some()
+        self.guides = Default::default();
+        let line_edit = self.line_edit.take().is_some();
+        self.start.take().is_some() || line_edit
     }
 
     fn preview_dimensions(&self) -> [f64; 2] {
@@ -197,10 +206,48 @@ fn begin(
         pointer: None,
         shift: tx.mods().shift,
         dimensions: Default::default(),
+        guides: Default::default(),
+        line_edit: None,
     }));
     crate::preview::face_plane(tab, is_existing, attached, plane);
     solid_selection::clear(tab);
     tx.focus("preview-surface", false);
+}
+
+pub(crate) fn replay_sketch(
+    tab: &mut Tab,
+    plane: SketchPlane,
+    drawing: Option<&model::Drawing>,
+    position: Option<[f64; 2]>,
+    slot_axis: Option<[f64; 2]>,
+    dimensions: [String; 2],
+) {
+    let tool = drawing.map(|drawing| match drawing {
+        model::Drawing::Rectangle { .. } => Tool::Rectangle,
+        model::Drawing::Slot { .. } => Tool::Slot,
+        model::Drawing::Line { .. } => Tool::Line,
+    });
+    tab.model_ui.workspace = Workspace::Sketch(Box::new(Sketching {
+        id: None,
+        plane,
+        attachment: None,
+        tool,
+        start: position.map(|position| Point {
+            local: position,
+            world: plane.world(position),
+            source: String::new(),
+            kind: None,
+            feedback: None,
+        }),
+        slot_axis,
+        hover: None,
+        pointer: None,
+        shift: false,
+        dimensions: dimensions.map(|text| TextEdit::new(&text)),
+        guides: Default::default(),
+        line_edit: None,
+    }));
+    crate::preview::face_plane(tab, true, true, plane);
 }
 
 fn open_sketch(tab: &mut Tab, sketch: &model::Sketch, tx: &mut Tx) {
@@ -347,6 +394,7 @@ pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(s) if s.eq_ignore_ascii_case("l") => arm(tab, Tool::Line, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("r") => arm(tab, Tool::Rectangle, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("s") => arm(tab, Tool::Slot, tx),
+        Key::Text(s) if s.eq_ignore_ascii_case("t") => arm(tab, Tool::Edit(LineEditMode::Trim), tx),
         Key::Tab if !event.mods.shift && dimensions_visible(tab) => tx.focus(DIMENSIONS[0], false),
         _ => return false,
     }
@@ -405,31 +453,59 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                         .key("sketch-active-plane"),
                 );
             for (tool, label, shortcut, glyph, key) in [
-                (Tool::Line, "Line", "L", Glyph::Line, "model-sketch-line"),
+                (
+                    Tool::Line,
+                    "Line",
+                    Some("L"),
+                    Glyph::Line,
+                    "model-sketch-line",
+                ),
                 (
                     Tool::Rectangle,
                     "Rectangle",
-                    "R",
+                    Some("R"),
                     Glyph::Face,
                     "model-rectangle",
                 ),
-                (Tool::Slot, "Slot", "S", Glyph::Slot, "model-slot"),
+                (Tool::Slot, "Slot", Some("S"), Glyph::Slot, "model-slot"),
+                (
+                    Tool::Edit(LineEditMode::Trim),
+                    "Trim",
+                    Some("T"),
+                    Glyph::Trim,
+                    "model-sketch-trim",
+                ),
+                (
+                    Tool::Edit(LineEditMode::Extend),
+                    "Extend",
+                    None,
+                    Glyph::Extend,
+                    "model-sketch-extend",
+                ),
             ] {
                 let mut a = action(label, glyph).on_press(move |s: &mut State, tx: &mut Tx| {
                     if let Some(tab) = s.tabs.get_mut(id) {
                         arm(tab, tool, tx);
                     }
                 });
-                if s.tool == Some(tool) {
+                let click = tab
+                    .movie_visual
+                    .click
+                    .as_ref()
+                    .filter(|click| click.tool.sketch_key() == Some(key));
+                if s.tool == Some(tool) || click.is_some_and(|click| click.down()) {
                     a.button = a.button.variant(IconButtonVariant::Contrast).pressed(true);
                 }
-                rail = rail.child(tool_row(
-                    kit,
-                    a,
-                    key,
-                    Some(shortcut),
-                    (tool == Tool::Rectangle).then_some("Center"),
-                ));
+                rail = rail.child(
+                    tool_row(
+                        kit,
+                        a,
+                        key,
+                        shortcut,
+                        (tool == Tool::Rectangle).then_some("Center"),
+                    )
+                    .children(click.map(|click| click.marker())),
+                );
             }
             let step = coordinates::display(crate::preview::sketch_grid_step(tab));
             let grid = if tab.model_ui.grid_snap_disabled {
@@ -455,6 +531,9 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         if let Some(tab) = s.tabs.get_mut(id) {
                             tab.model_ui.guides_on = !tab.model_ui.guides_on;
+                            if let Some(s) = current_mut(tab) {
+                                s.guides = Default::default();
+                            }
                             refresh_pointer(tab);
                             tx.focus("preview-surface", false);
                         }
@@ -518,14 +597,38 @@ fn exit_button(
     tool_row(kit, a, "sketch-exit", shortcut, None)
 }
 
-pub fn hover(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) {
-    if let Some(sketch) = current_mut(tab) {
-        sketch.pointer = Some((screen, size));
+pub fn hover(tab: &mut Tab, screen: [f32; 2], size: [f32; 2], tx: &mut Tx) {
+    let guides = tab.model_ui.guides_on;
+    if let Some(s) = current_mut(tab) {
+        if guides && s.tool.is_some_and(|tool| !matches!(tool, Tool::Edit(_))) {
+            s.guides.moved();
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        s.pointer = Some((screen, size));
+        refresh_pointer(tab);
+    }
+}
+
+pub fn camera_moved(tab: &mut Tab, pointer: Option<([f32; 2], [f32; 2])>) {
+    if let Some(s) = current_mut(tab) {
+        if let Some(pointer) = pointer {
+            s.pointer = Some(pointer);
+        }
+        s.guides.stop_hover();
         refresh_pointer(tab);
     }
 }
 
 pub fn refresh_pointer(tab: &mut Tab) {
+    if let Some(s) = current(tab)
+        && let Some(Tool::Edit(mode)) = s.tool
+    {
+        let preview = s
+            .pointer
+            .and_then(|(screen, size)| line_edit::preview(tab, s, mode, screen, size));
+        current_mut(tab).unwrap().line_edit = preview;
+        return;
+    }
     let point = current(tab).and_then(|s| {
         let (screen, size) = s.pointer?;
         coordinates::point(tab, s, screen, size)
@@ -545,21 +648,29 @@ pub fn modifiers(tab: &mut Tab, shift: bool) {
 }
 
 pub fn clear_hover(tab: &mut Tab) {
-    if let Some(s) = current_mut(tab)
-        && s.start.is_none()
-    {
-        s.pointer = None;
-        s.hover = None;
+    if let Some(s) = current_mut(tab) {
+        s.guides.stop_hover();
+        if s.start.is_none() {
+            s.pointer = None;
+            s.hover = None;
+            s.line_edit = None;
+        }
     }
 }
 
 pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
-    hover(tab, screen, size);
     let Some(s) = current_mut(tab) else {
         return false;
     };
+    s.pointer = Some((screen, size));
+    refresh_pointer(tab);
+    let s = current_mut(tab).unwrap();
+    if matches!(s.tool, Some(Tool::Edit(_))) {
+        return line_edit::commit(tab);
+    }
     let Some(start) = s.start.as_ref() else {
         s.start = s.hover.take();
+        s.guides = Default::default();
         refresh_pointer(tab);
         return false;
     };
@@ -568,6 +679,8 @@ pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
             let [dx, dy] = slot_delta(start.local, end.local);
             if dx.hypot(dy) > 1e-7 {
                 s.slot_axis = Some([dx, dy]);
+                s.guides = Default::default();
+                refresh_pointer(tab);
             }
         }
         return false;
@@ -618,7 +731,7 @@ fn commit(tab: &mut Tab) -> bool {
                 ),
             )
         }
-        None => return false,
+        Some(Tool::Edit(_)) | None => return false,
     };
     let id = s.id.clone();
     let orientation = s.plane.orientation;
@@ -832,10 +945,14 @@ fn plane_hover(state: &mut State, id: crate::tabs::TabId, next: Option<WorldPlan
 }
 
 pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
+    if let Some(stage) = tab.movie_visual.sketch_stage.as_deref() {
+        return Some(top_hint(kit, stage, "sketch-tool-hint"));
+    }
     let label = match &tab.model_ui.workspace {
         Workspace::Planes { .. } => "Select a plane to start sketching.",
         Workspace::Attached { .. } => "Choose a sketch on this face.",
         Workspace::Sketch(s) => match (s.tool?, s.start.is_some()) {
+            (Tool::Edit(mode), _) => line_edit::hint(tab, s, mode),
             (Tool::Line, false) => "Click the start point.",
             (Tool::Line, true) => "Click the end point.",
             (Tool::Rectangle, false) => "Click the center.",
@@ -955,10 +1072,13 @@ pub fn dimensions(tab: &Tab, kit: &Kit, viewport: [f32; 2]) -> Option<El> {
     Some(fields)
 }
 
-pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shape {
+pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection, size: [f32; 2]) -> Shape {
     let Some(s) = current(tab) else {
         return shape;
     };
+    if let Some(Tool::Edit(mode)) = s.tool {
+        return line_edit::paint(tab, s, mode, shape, projection);
+    }
     let orange = sketch_faces::HIGHLIGHT_INK;
     if let Some(start) = &s.start {
         let [x, y] = projection.screen(start.world);
@@ -1009,28 +1129,61 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection) -> Shap
             shape = shape.stroke(vec![[x, y], projection.screen(end.world)], 1.6, orange);
         }
     }
+    let purple = Color::srgb(0xc398f2);
+    let guide_ink = Color::srgb(0x8054ad);
+    let plane = plane(tab);
+    for p in s
+        .guides
+        .points()
+        .filter(|_| s.guides.valid(tab.render_revision()))
+    {
+        let [x, y] = projection.screen(plane.world(p));
+        shape = shape.stroke(
+            vec![
+                [x - 4., y],
+                [x, y - 4.],
+                [x + 4., y],
+                [x, y + 4.],
+                [x - 4., y],
+            ],
+            1.4,
+            guide_ink,
+        );
+    }
     if let Some(hover) = &s.hover {
         let [x, y] = projection.screen(hover.world);
-        if let Some(guide) = &hover.feedback {
-            let purple = Color::srgb(0xc398f2);
-            let ink = if guide.extension { purple } else { orange };
-            if let Some((span, _)) = projection.segment(guide.span) {
-                shape = shape.stroke(span.map(|p| projection.screen(p)).to_vec(), 1.6, ink);
-            }
+        if let Some(feedback) = &hover.feedback {
+            let ink = match feedback {
+                EdgeFeedback::Edge(span) => {
+                    if let Some((span, _)) = projection.segment(*span) {
+                        shape =
+                            shape.stroke(span.map(|p| projection.screen(p)).to_vec(), 1.6, orange);
+                    }
+                    purple
+                }
+                EdgeFeedback::Guides(guides) => {
+                    for guide in guides.iter().flatten() {
+                        if let Some(span) = guide.screen_span(projection, plane, size) {
+                            shape = shape.stroke(span.to_vec(), 1.6, guide_ink);
+                        }
+                    }
+                    guide_ink
+                }
+            };
             let ring = (0..=24)
                 .map(|i| {
                     let t = i as f32 * std::f32::consts::TAU / 24.;
                     [x + 6. * t.cos(), y + 6. * t.sin()]
                 })
                 .collect::<Vec<_>>();
-            shape = shape.stroke(ring, 1.5, purple).fill(
+            shape = shape.stroke(ring, 1.5, ink).fill(
                 vec![
                     [x - 2., y - 2.],
                     [x + 2., y - 2.],
                     [x + 2., y + 2.],
                     [x - 2., y + 2.],
                 ],
-                purple,
+                ink,
             );
         } else {
             let white = Color::srgb(0xffffff);

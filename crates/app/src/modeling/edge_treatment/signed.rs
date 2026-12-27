@@ -17,6 +17,18 @@ pub(super) struct Signed {
 }
 
 impl Signed {
+    pub(super) fn new(anchor: [f64; 3], outward: [f64; 3]) -> Self {
+        Self {
+            anchor,
+            outward,
+            signature: None,
+            token: 0,
+            prepared: None,
+            mesh: None,
+            waiting: false,
+        }
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.mesh
             .as_ref()
@@ -41,7 +53,8 @@ pub fn refresh(tab: &mut Tab) {
     static TOKEN: AtomicU64 = AtomicU64::new(1);
     signed.token = TOKEN.fetch_add(1, Ordering::Relaxed);
     signed.signature = Some(signature);
-    draft.error = if draft.amount.text == "0" {
+    draft.error = if draft.amount.text == "0" && !matches!(draft.selection, Selection::Edit { .. })
+    {
         None
     } else {
         prepared.as_ref().err().cloned()
@@ -98,7 +111,10 @@ pub fn publish(
     }
     let draft = tab.model_ui.edge_treatment.as_mut().unwrap();
     let signed = draft.signed.as_mut().unwrap();
-    let output = signed.prepared.as_ref().and_then(|p| p.output.as_ref());
+    let output = match &draft.selection {
+        Selection::Edit { binding, .. } => Some(binding),
+        _ => signed.prepared.as_ref().and_then(|p| p.output.as_ref()),
+    };
     let result = result.and_then(|render| {
         if let Some(issue) = output.and_then(|id| render.step_issues.get(id)) {
             return Err(issue.message.clone());
@@ -155,29 +171,46 @@ pub(super) fn axis(signed: &Signed) -> ([f64; 3], [f64; 3]) {
 }
 
 pub(super) fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
-    let (anchor, outward) = if let Some(draft) = current(tab) {
+    let (anchor, outward, editing) = if let Some(draft) = current(tab) {
         let drag = draft.signed.as_ref()?;
-        if !solid_selection::has_edges(tab, &draft.body) {
+        let editing = matches!(draft.selection, Selection::Edit { .. }).then_some(draft.kind);
+        if editing.is_none() && !solid_selection::has_edges(tab, &draft.body) {
             return None;
         }
-        (drag.anchor, drag.outward)
+        (drag.anchor, drag.outward, editing)
     } else {
         if !solid_selection::idle(tab) {
             return None;
         }
-        let axis = solid_selection::treatment_axis(tab)?;
-        let model = model::read(&tab.document.edit.text).ok()?;
-        if solid_selection::box_edges(tab).is_none()
-            && solid_selection::opening_batch(tab).is_none()
-            && solid_selection::selected_straight_seams(tab).is_none()
-            && !solid_selection::rim_pick(tab, &model).is_some_and(|rim| rim.can_treat())
-        {
-            return None;
+        if let Some((anchor, direction)) = solid_selection::treatment_face_axis(tab) {
+            let model = model::read(&tab.document.edit.text).ok()?;
+            let (_, kind, span) = editable(tab, &model)?;
+            // Expressions remain editable in History; don't turn them into a
+            // guessed starting radius when the user grabs a drag handle.
+            let value = tab.document.edit.text[span].trim().parse::<f64>().ok()?;
+            if !value.is_finite() || value <= 0. {
+                return None;
+            }
+            (anchor, direction, Some(kind))
+        } else {
+            let (anchor, outward) = solid_selection::treatment_axis(tab)?;
+            let model = model::read(&tab.document.edit.text).ok()?;
+            if solid_selection::box_edges(tab).is_none()
+                && solid_selection::opening_batch(tab).is_none()
+                && solid_selection::selected_straight_seams(tab).is_none()
+                && !solid_selection::rim_pick(tab, &model).is_some_and(|rim| rim.can_treat())
+            {
+                return None;
+            }
+            (anchor, outward, None)
         }
-        axis
     };
     let projection = Projection::current(tab, size);
-    let (delta, rate) = projection.screen_axis(anchor, outward);
+    let (delta, rate) = if editing.is_some() {
+        projection.drag_axis(anchor, outward)
+    } else {
+        projection.screen_axis(anchor, outward)
+    };
     let px = delta[0].hypot(delta[1]);
     if px < 0.1 {
         return None;
@@ -209,7 +242,10 @@ pub(super) fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
             .pin(Some(origin[0] - 16.), Some(origin[1] - 16.), None, None)
             .hit()
             .focusable(true)
-            .label("Pull to fillet; push to chamfer")
+            .label(editing.map_or_else(
+                || "Pull to fillet; push to chamfer".into(),
+                |kind| format!("Drag to edit {}", kind.label()),
+            ))
             .cursor(if ux.abs() > uy.abs() {
                 rune::Cursor::ResizeEw
             } else {
@@ -227,27 +263,24 @@ pub(super) fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
                 }
                 if d.phase == Phase::Down {
                     if current(tab).is_none() {
-                        start(tab, model::EdgeTreatment::Fillet, tx);
-                        if let Some(draft) = &mut tab.model_ui.edge_treatment {
-                            draft.amount = TextEdit::new("0");
-                            draft.signed = Some(Signed {
-                                anchor,
-                                outward,
-                                signature: None,
-                                token: 0,
-                                prepared: None,
-                                mesh: None,
-                                waiting: false,
-                            });
+                        if editing.is_some() {
+                            start_edit(tab, Some((anchor, outward)), tx);
+                        } else {
+                            start(tab, model::EdgeTreatment::Fillet, tx);
+                            if let Some(draft) = &mut tab.model_ui.edge_treatment {
+                                draft.amount = TextEdit::new("0");
+                                draft.signed = Some(Signed::new(anchor, outward));
+                            }
                         }
                     }
                     if let Some(draft) = current(tab) {
                         let amount = draft.amount.text.parse::<f32>().unwrap_or(0.);
-                        d.data_xy[0] = if draft.kind == model::EdgeTreatment::Fillet {
-                            amount
-                        } else {
-                            -amount
-                        };
+                        d.data_xy[0] =
+                            if editing.is_some() || draft.kind == model::EdgeTreatment::Fillet {
+                                amount
+                            } else {
+                                -amount
+                            };
                     }
                     return;
                 }
@@ -261,8 +294,20 @@ pub(super) fn overlay(tab: &Tab, size: [f32; 2]) -> Option<El> {
                 if inverse <= 1e-6 {
                     return;
                 }
-                let amount = snapping::quantize(screen / inverse, 0.01);
                 let draft = tab.model_ui.edge_treatment.as_mut().unwrap();
+                if editing.is_some() {
+                    let delta = snapping::quantize(screen / inverse - initial, 0.01);
+                    if delta == 0.
+                        && draft.amount.text.trim().parse::<f32>().ok() == Some(d.data_xy[0])
+                    {
+                        return;
+                    }
+                    let amount = ((initial + delta).max(0.) * 1_000_000.).round() / 1_000_000.;
+                    draft.amount = TextEdit::new(amount.to_string());
+                    tx.wake_after(std::time::Duration::ZERO);
+                    return;
+                }
+                let amount = snapping::quantize(screen / inverse, 0.01);
                 let kind = if amount < 0. {
                     model::EdgeTreatment::Chamfer
                 } else {

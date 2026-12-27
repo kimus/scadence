@@ -4,12 +4,58 @@ use rune::tok::{self, type_};
 use rune::{El, FileDialogOptions, MenuItem, ScrollSpec, Tx, col, row, text};
 use rune_kit_core::{Button, Kit};
 
-use crate::{State, tabs::TabId};
+use crate::{
+    State,
+    tabs::{RenderRevision, TabId, Tabs},
+};
 
 pub const SCROLL_X: &str = "scroll-x-scroll-area/scroll-x";
 pub const SCROLL_Y: &str = "scroll-scroll-area/scroll";
 
-pub fn menu() -> Vec<MenuItem<State>> {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MenuAvailability {
+    pub movie: bool,
+    pub export: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct MenuState {
+    pub available: MenuAvailability,
+    observed: Option<RenderRevision>,
+    handle: Option<rune::AppHandle<State>>,
+}
+
+impl MenuState {
+    pub fn install(&mut self, handle: rune::AppHandle<State>) {
+        self.handle = Some(handle);
+    }
+
+    pub fn poll(&mut self, tabs: &Tabs) {
+        let revision = tabs.revision();
+        if self.observed == revision {
+            return;
+        }
+        self.observed = revision;
+        let available =
+            tabs.active()
+                .map_or_else(MenuAvailability::default, |tab| MenuAvailability {
+                    movie: cfg!(target_os = "macos")
+                        && tab.document.is_model()
+                        && scadence_openscad::model::read(&tab.document.edit.text).is_ok_and(
+                            |model| !model.sketches.is_empty() || !model.features.is_empty(),
+                        ),
+                    export: tab.document.is_model() || tab.document.is_scad(),
+                });
+        if available != self.available {
+            self.available = available;
+            if let Some(handle) = &self.handle {
+                let _ = handle.set_menu(crate::application_menu(available));
+            }
+        }
+    }
+}
+
+pub fn menu(available: MenuAvailability) -> Vec<MenuItem<State>> {
     vec![
         item("New", "file-new", "mod+n", new_file),
         item("Open File…", "file-open", "mod+o", choose_file),
@@ -30,6 +76,14 @@ pub fn menu() -> Vec<MenuItem<State>> {
                 save_as(s, id, false, tx);
             }
         }),
+        MenuItem::new("Export…", crate::export::choose_output)
+            .id("file-export")
+            .menu("File")
+            .enabled(available.export),
+        MenuItem::new("Export Build Movie…", crate::movie::choose_output)
+            .id("file-export-build-movie")
+            .menu("File")
+            .enabled(available.movie),
         item("Close Tab", "file-close-tab", "mod+w", |s, tx| {
             if let Some(id) = s.tabs.active_id() {
                 request_close(s, id, tx);
@@ -137,7 +191,7 @@ pub fn choose_folder(state: &mut State, tx: &mut Tx) {
     });
 }
 
-fn open_path(state: &mut State, path: PathBuf, tx: &mut Tx) {
+pub(super) fn open_path(state: &mut State, path: PathBuf, tx: &mut Tx) {
     if state
         .tabs
         .active_id()
@@ -152,7 +206,7 @@ fn open_path(state: &mut State, path: PathBuf, tx: &mut Tx) {
             }
             refresh_preview(s, tx);
         }
-        Err(e) => s.file_error = Some(format!("Open failed: {e}")),
+        Err(e) => s.file_error = Some(format!("Open failed for {}: {e}", path.display())),
     });
 }
 

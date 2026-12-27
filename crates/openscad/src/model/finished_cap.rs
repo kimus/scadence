@@ -96,7 +96,9 @@ pub(crate) fn emit(
 }
 
 /// Trace closed rings from the face perimeter without relying on triangle ordering.
-fn loops(segments: impl Iterator<Item = [face::Point; 2]>) -> Option<Vec<Vec<face::Point>>> {
+pub(super) fn loops(
+    segments: impl Iterator<Item = [face::Point; 2]>,
+) -> Option<Vec<Vec<face::Point>>> {
     type Key = [u64; 2];
     let key = |p: face::Point| p.map(|v| if v == 0. { 0 } else { v.to_bits() });
     let mut adjacent = BTreeMap::<Key, Vec<Key>>::new();

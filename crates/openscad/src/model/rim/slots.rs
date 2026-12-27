@@ -132,6 +132,13 @@ impl SlotRim {
         (length - perimeter).abs() <= 128. * tolerance
     }
 
+    pub fn contains_edge(&self, end: Option<SlotEnd>, edge: [[f64; 3]; 2], tolerance: f64) -> bool {
+        edge.into_iter().all(|point| match end {
+            Some(end) => self.end_angle(end, point, tolerance).is_some(),
+            None => self.on_lip(point, tolerance),
+        })
+    }
+
     pub fn on_lip(&self, point: [f64; 3], tolerance: f64) -> bool {
         let [dx, dy] = [point[0] - self.center[0], point[1] - self.center[1]];
         let [u, v] = self.axis;
@@ -255,8 +262,10 @@ pub(crate) fn instances(
     if cuts.is_empty() {
         return slots;
     }
-    let Some((_, bottom, top)) = straight_seam::box_slab(model, source, feature, &mut evaluate)
-    else {
+    let slab = straight_seam::box_slab(model, source, feature, &mut evaluate)
+        .map(|(_, bottom, top)| (bottom, top))
+        .or_else(|| xy_extrusion_slab(model, source, feature, &mut evaluate));
+    let Some((bottom, top)) = slab else {
         return slots;
     };
     for (cut, cutter) in cuts {
@@ -340,6 +349,33 @@ pub(crate) fn instances(
         }
     }
     slots
+}
+
+fn xy_extrusion_slab(
+    model: &Model,
+    source: &str,
+    feature: &Feature,
+    evaluate: &mut impl FnMut(&[&str]) -> Option<Vec<f64>>,
+) -> Option<(f64, f64)> {
+    let base = straight_seam::sketch_ancestor(model, feature)?;
+    let Geometry::Extrude {
+        sketch, distance, ..
+    } = &base.geometry
+    else {
+        return None;
+    };
+    let sketch = model.sketch(sketch)?;
+    let plane = sketch.basis([0.; 3]);
+    if plane.orientation != WorldPlane::Xy {
+        return None;
+    }
+    let z = &sketch.world_translation(model, source)[2];
+    let values = evaluate(&[z, &source[distance.clone()]])?;
+    let [start, distance] = values[..] else {
+        return None;
+    };
+    let end = start + distance * plane.normal()[2];
+    (start != end).then_some((start.min(end), start.max(end)))
 }
 
 /// Only complete named slot drawings used as holes in the chosen profile.

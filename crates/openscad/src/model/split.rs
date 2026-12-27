@@ -165,7 +165,19 @@ fn bounds_expression<'a>(
             .expect("validated split target")
             .geometry
         {
+            Geometry::Imported(mesh) => {
+                reach.push(mesh.reach().to_string());
+                break Vec::new();
+            }
             Geometry::Box { at, size } => break at.iter().flatten().chain(size).collect(),
+            Geometry::MoveFace {
+                target: earlier,
+                distance,
+                ..
+            } => {
+                reach.push(format!("2*abs({})", &source[distance.clone()]));
+                target = earlier;
+            }
             Geometry::WallMove {
                 target: earlier, ..
             } => {

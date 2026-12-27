@@ -1,5 +1,5 @@
 use super::*;
-use crate::preview::Projection;
+use crate::{preview::Projection, solid_mesh::TreatmentPick};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Edge {
@@ -15,7 +15,6 @@ pub(super) struct Selection {
     edges: Vec<(String, Edge)>, // Pick order; the last edge owns the drag handle.
     regions: BTreeSet<(String, usize)>,
     opening_batch: Vec<model::SlotRim>,
-    treatment_face: Option<String>,
 }
 
 enum ViewportHit<'a> {
@@ -212,7 +211,6 @@ pub fn preview_replaced(tab: &mut Tab) {
     tab.model_ui.before_solid_press = None;
     clear_hover(tab);
     tab.model_ui.selection.faces.clear();
-    tab.model_ui.selection.treatment_face = None;
     tab.model_ui.selection.edges.clear();
     tab.model_ui.selection.opening_batch.clear();
     tab.model_ui.selection.regions.clear();
@@ -269,11 +267,18 @@ fn front(tab: &Tab, ray: crate::solid_mesh::Ray) -> Option<(&str, crate::solid_m
     nearest
 }
 
-fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<ViewportHit<'_>> {
-    const HIT_RADIUS_SQUARED: f32 = 25.;
+const EDGE_SLOP_SQUARED: f32 = 25.;
+const PRECISE_EDGE_SLOP_SQUARED: f32 = 0.75 * 0.75;
+
+fn edge_hit(
+    tab: &Tab,
+    projection: Projection,
+    point: [f32; 2],
+    radius_squared: f32,
+) -> Option<ViewportHit<'_>> {
     // Front and back lips can project to the same pixel in Top view.
     const SCREEN_TIE: f32 = 0.0025;
-    let mut best = (HIT_RADIUS_SQUARED, f64::INFINITY);
+    let mut best = (radius_squared, f64::INFINITY);
     let mut picked = None;
     for (id, mesh) in &tab.preview.solids {
         if tab.model_ui.hidden_bodies.contains(id) {
@@ -294,7 +299,7 @@ fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<Viewpo
             let t = (((point[0] - p[0]) * dx + (point[1] - p[1]) * dy) / length).clamp(0., 1.);
             let sample = [p[0] + dx * t, p[1] + dy * t];
             let distance = (point[0] - sample[0]).powi(2) + (point[1] - sample[1]).powi(2);
-            if distance > HIT_RADIUS_SQUARED || distance > best.0 + SCREEN_TIE {
+            if distance > radius_squared || distance > best.0 + SCREEN_TIE {
                 continue;
             }
             let ray = projection.ray(sample);
@@ -321,11 +326,24 @@ fn edge_hit(tab: &Tab, projection: Projection, point: [f32; 2]) -> Option<Viewpo
 
 fn hit(tab: &Tab, point: [f32; 2], size: [f32; 2]) -> Option<ViewportHit<'_>> {
     let projection = Projection::current(tab, size);
-    if let Some(edge) = edge_hit(tab, projection, point) {
-        return Some(edge);
-    }
     let ray = projection.ray(point);
     let front_solid = front(tab, ray);
+    // Keep an exact click on a boundary useful without stealing a nearby
+    // click on the treated face, even when the bevel is only a few pixels wide.
+    if let Some((id, hit)) = front_solid
+        && let Some(patch) = hit.patch
+        && tab
+            .preview
+            .solids
+            .get(id)
+            .is_some_and(|mesh| mesh.patches[patch].treatment.is_treated())
+    {
+        return edge_hit(tab, projection, point, PRECISE_EDGE_SLOP_SQUARED)
+            .or(Some(ViewportHit::Solid(id, Some(patch))));
+    }
+    if let Some(edge) = edge_hit(tab, projection, point, EDGE_SLOP_SQUARED) {
+        return Some(edge);
+    }
     let (mut depth, mut hit) = front_solid.map_or((f64::INFINITY, None), |(id, hit)| {
         (hit.depth, Some(ViewportHit::Solid(id, hit.patch)))
     });
@@ -362,8 +380,12 @@ pub fn hover(tab: &mut Tab, point: [f32; 2], size: [f32; 2]) {
     if !idle(tab) {
         if current(tab)
             && edge_treatment::current(tab).is_some()
-            && let Some(ViewportHit::Edge(id, edge)) =
-                edge_hit(tab, Projection::current(tab, size), point)
+            && let Some(ViewportHit::Edge(id, edge)) = edge_hit(
+                tab,
+                Projection::current(tab, size),
+                point,
+                EDGE_SLOP_SQUARED,
+            )
             && edge_treatment::can_repick(tab, id, edge)
         {
             tab.model_ui.hovered_edge = Some((id.into(), edge));
@@ -405,8 +427,12 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2], shift: bool, count:
         if current(tab)
             && edge_treatment::current(tab).is_some()
             && !count.is_multiple_of(2)
-            && let Some(ViewportHit::Edge(id, edge)) =
-                edge_hit(tab, Projection::current(tab, size), point)
+            && let Some(ViewportHit::Edge(id, edge)) = edge_hit(
+                tab,
+                Projection::current(tab, size),
+                point,
+                EDGE_SLOP_SQUARED,
+            )
             && edge_treatment::can_repick(tab, id, edge)
         {
             let id = id.to_owned();
@@ -440,7 +466,6 @@ pub fn click(tab: &mut Tab, point: [f32; 2], size: [f32; 2], shift: bool, count:
         }
     });
     tab.model_ui.selection.press(pressed, shift, double);
-    tab.model_ui.selection.treatment_face = treatment_for_face(tab).map(str::to_owned);
     tab.model_ui.inspected_extrude = None;
 }
 
@@ -456,6 +481,7 @@ pub(super) struct RimPick<'a> {
     pub id: &'a str,
     pub slot: Option<&'a model::SlotRim>,
     pub slot_end: Option<model::SlotEnd>,
+    pub planar: Option<model::PlanarRim>,
     pub complete: bool,
     seams: BTreeSet<usize>,
 }
@@ -497,12 +523,13 @@ pub(super) fn rim_pick<'a>(tab: &'a Tab, model: &model::Model) -> Option<RimPick
             id,
             slot: None,
             slot_end: None,
+            planar: None,
             complete: seams == *rim,
             seams: rim.clone(),
         });
     }
 
-    let slots = tab.preview.slot_rims.get(id)?;
+    let slots = tab.preview.slot_rims.get(id).map_or(&[][..], Vec::as_slice);
     let arc = if seams.len() == 1 {
         let (segments, tolerance) = mesh.seam_segments(&seams);
         let mut matches = slots.iter().flat_map(|slot| {
@@ -540,18 +567,47 @@ pub(super) fn rim_pick<'a>(tab: &'a Tab, model: &model::Model) -> Option<RimPick
                 id,
                 slot: Some(slot),
                 slot_end,
+                planar: None,
                 complete: seams == rim,
                 seams: rim,
             });
         }
     }
-    let (slot, end) = arc?;
+    if let Some((slot, end)) = arc {
+        return Some(RimPick {
+            id,
+            slot: Some(slot),
+            slot_end: Some(end),
+            planar: None,
+            complete: true,
+            seams,
+        });
+    }
+    // A named seam carries stronger source identity than a discovered perimeter.
+    if selected_straight_seams(tab).is_some() {
+        return None;
+    }
+    let (_, raw) = tab.preview.bodies.iter().find(|(body, _)| body == id)?;
+    let mut candidates = model::BoxFace::ALL.into_iter().filter_map(|face| {
+        let rim = mesh.rim_from_on(face, &seams)?;
+        let (segments, _) = mesh.seam_segments(&rim);
+        [false, true]
+            .into_iter()
+            .map(|inner| model::PlanarRim { face, inner })
+            .find(|r| r.matches(raw, &segments))
+            .map(|r| (r, rim))
+    });
+    let (planar, rim) = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
     Some(RimPick {
         id,
-        slot: Some(slot),
-        slot_end: Some(end),
-        complete: true,
-        seams,
+        slot: None,
+        slot_end: None,
+        planar: Some(planar),
+        complete: seams == rim,
+        seams: rim,
     })
 }
 
@@ -643,26 +699,30 @@ pub(super) fn selected_solid_owner(tab: &Tab) -> Option<(&str, Option<usize>)> {
     (!tab.model_ui.hidden_bodies.contains(id)).then_some((id.as_str(), patch))
 }
 
-fn treatment_for_face(tab: &Tab) -> Option<&str> {
+pub(super) fn treatment_face_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3])> {
     let (id, patch) = selected_solid_owner(tab)?;
-    let patch = patch?;
+    tab.preview.solids.get(id)?.treatment_drag_axis(patch?)
+}
+
+pub(super) fn selected_treatment(tab: &Tab) -> Option<&TreatmentPick> {
+    let (id, patch) = selected_solid_owner(tab)?;
     let mesh = tab.preview.solids.get(id)?;
-    let mut matching = tab
-        .preview
-        .treatments
-        .get(id)?
-        .iter()
-        .filter(|view| mesh.face_created_by(patch, &view.before, &view.after));
-    let matching_view = matching.next()?;
-    matching
-        .next()
-        .is_none()
-        .then_some(matching_view.binding.as_str())
+    Some(&mesh.patches.get(patch?)?.treatment)
+}
+
+pub fn picked_treatment<'a>(tab: &'a Tab, body: &str) -> Option<&'a str> {
+    if selected_solid_owner(tab)?.0 != body {
+        return None;
+    }
+    selected_treatment_face(tab)
 }
 
 pub(super) fn selected_treatment_face(tab: &Tab) -> Option<&str> {
-    selected_solid_owner(tab)?.1?;
-    tab.model_ui.selection.treatment_face.as_deref()
+    if let TreatmentPick::Step(binding) = selected_treatment(tab)? {
+        Some(binding)
+    } else {
+        None
+    }
 }
 
 pub(super) fn selected_straight_seams(tab: &Tab) -> Option<(&str, Vec<model::StraightSeam>)> {
@@ -860,6 +920,187 @@ pub(super) fn extrudable_solid_faces<'a>(
         })
         .collect::<Option<_>>()?;
     Some((feature, faces))
+}
+
+pub(super) fn moveable_solid_faces<'a>(
+    tab: &Tab,
+    model: &'a model::Model,
+    axis: Option<usize>,
+) -> Option<(&'a model::Feature, Vec<ExtrudableFace>)> {
+    let body = face_selection(tab)?;
+    let feature = model.feature(body)?;
+    let mesh = tab.preview.solids.get(body)?;
+    let faces = tab
+        .model_ui
+        .selection
+        .faces
+        .iter()
+        .map(|(_, patch)| {
+            movable_face(
+                model,
+                feature,
+                mesh,
+                *patch,
+                tab.preview.move_slots.get(body).map_or(&[], Vec::as_slice),
+                axis,
+            )
+        })
+        .collect::<Option<_>>()?;
+    Some((feature, faces))
+}
+
+pub(super) fn movable_face(
+    model: &model::Model,
+    feature: &model::Feature,
+    mesh: &crate::solid_mesh::Geometry,
+    patch: usize,
+    slots: &[model::MoveSlot],
+    axis: Option<usize>,
+) -> Option<ExtrudableFace> {
+    let base = feature.move_face_base(model)?;
+    let patch_info = mesh.patches.get(patch)?;
+    let edges: Vec<_> = patch_info
+        .edges
+        .clone()
+        .map(|i| mesh.edges[i as usize].segment)
+        .collect();
+    let mut candidates = slots.iter().filter_map(|slot| {
+        let side = match &patch_info.rim_slot_handle {
+            Some((drawing, side)) if &slot.drawing == drawing => Some(*side),
+            Some(_) => return None,
+            None if patch_info.rim => return None,
+            None => None,
+        };
+        slot_face(slot, &edges, side)
+    });
+    if let Some((handle, anchor, normal)) = candidates.next() {
+        if candidates.next().is_some() {
+            return None;
+        }
+        return Some(ExtrudableFace {
+            reference: handle.source(),
+            anchor,
+            normal,
+            thickness: None,
+            edges,
+        });
+    }
+    // A lip blend can touch the top plane without being a cap. Until the
+    // selected portion can name a slot wall, don't guess a resize axis.
+    if patch_info.rim || matches!(patch_info.treatment, TreatmentPick::Ambiguous) {
+        return None;
+    }
+    let face = mesh.named_finished_face(patch).or_else(|| {
+        let options = mesh.rounded_extent_handles(patch);
+        match axis {
+            Some(axis) => {
+                let mut matching = options
+                    .into_iter()
+                    .filter(|face| face.face.orientation().0 == axis);
+                let face = matching.next()?;
+                matching.next().is_none().then_some(face)
+            }
+            None if options.len() == 1 => options.first().copied(),
+            None => None,
+        }
+    })?;
+    if let model::Geometry::Extrude { sketch, .. } = &base.geometry {
+        let sketch = model.sketch(sketch)?;
+        let axis = face.face.orientation().0;
+        if sketch.orientation.axes()[2][axis] == 0.
+            && !sketch
+                .drawings
+                .iter()
+                .any(|d| matches!(d, model::Drawing::Rectangle { .. }))
+            && sketch
+                .drawings
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d,
+                        model::Drawing::Line {
+                            construction: false,
+                            ..
+                        }
+                    )
+                })
+                .count()
+                != 4
+        {
+            return None;
+        }
+    }
+    Some(ExtrudableFace {
+        reference: model::MoveHandle::Face(face.face).source(),
+        anchor: face.center,
+        normal: face.face.normal().map(f64::from),
+        thickness: Some(face.thickness),
+        edges,
+    })
+}
+
+fn slot_face(
+    slot: &model::MoveSlot,
+    edges: &[crate::solid_mesh::Segment],
+    proven_side: Option<model::SlotSide>,
+) -> Option<(model::MoveHandle, [f64; 3], [f64; 3])> {
+    let [u, v, n] = slot.plane.axes();
+    let mut height = [f64::INFINITY, f64::NEG_INFINITY];
+    let [x, y] = slot.axis;
+    let tolerance = 0.0001 + slot.radius * 0.006;
+    let samples: Vec<_> = edges
+        .iter()
+        .flatten()
+        .map(|point| {
+            let p = point.map(f64::from);
+            let z: f64 = (0..3).map(|i| (p[i] - slot.plane.origin[i]) * n[i]).sum();
+            height = [height[0].min(z), height[1].max(z)];
+            let [a, b] = slot.plane.local(p);
+            let (a, b) = (a - slot.center[0], b - slot.center[1]);
+            [a * x + b * y, b * x - a * y]
+        })
+        .collect();
+    if height[1] - height[0] <= tolerance || samples.len() < 4 {
+        return None;
+    }
+    use model::SlotSide::*;
+    let (side, axis, offset) = [
+        (Start, [-x, -y], slot.half + slot.radius),
+        (End, [x, y], slot.half + slot.radius),
+        (Left, [-y, x], slot.radius),
+        (Right, [y, -x], slot.radius),
+    ]
+    .into_iter()
+    .find(|(side, _, _)| {
+        if let Some(proven_side) = proven_side {
+            return *side == proven_side;
+        }
+        samples.iter().all(|&[a, b]| match side {
+            Start | End => {
+                let end = if *side == Start { -a } else { a };
+                end >= slot.half - tolerance
+                    && ((end - slot.half).hypot(b) - slot.radius).abs() <= tolerance
+            }
+            Left | Right => {
+                let across = if *side == Left { b } else { -b };
+                (across - slot.radius).abs() <= tolerance && a.abs() <= slot.half + tolerance
+            }
+        })
+    })?;
+    let on_plane = slot
+        .plane
+        .world(std::array::from_fn(|i| slot.center[i] + axis[i] * offset));
+    let anchor = std::array::from_fn(|i| on_plane[i] + n[i] * (height[0] + height[1]) * 0.5);
+    let sign = if slot.inner { -1. } else { 1. };
+    let normal = std::array::from_fn(|i| sign * (u[i] * axis[0] + v[i] * axis[1]));
+    Some((
+        model::MoveHandle::Slot {
+            drawing: slot.drawing.clone(),
+            side,
+        },
+        anchor,
+        normal,
+    ))
 }
 
 pub(super) fn toggle_extrude_face(tab: &mut Tab, body: &str, patch: usize) {

@@ -23,6 +23,7 @@ pub struct Sketch {
     pub origin: Option<[Range<usize>; 3]>,
     pub orientation: WorldPlane,
     pub attachment: Option<FaceAttachment>,
+    pub attachment_span: Option<Range<usize>>,
 }
 
 #[derive(Debug)]
@@ -37,6 +38,7 @@ pub enum LineEnd {
 pub enum Drawing {
     Line {
         ends: [LineEnd; 2],
+        end_spans: [Range<usize>; 2],
         construction: bool,
     },
     Rectangle {
@@ -58,6 +60,7 @@ pub(super) fn read_sketch(
     number: usize,
 ) -> Result<Sketch, String> {
     let mut attachment = None;
+    let mut attachment_span = None;
     let (origin, orientation, entries, container) = if rhs.word(0) == "sketch" {
         let opts = options(rhs)?;
         if opts.keys().any(|key| !matches!(*key, "plane" | "drawings")) {
@@ -75,6 +78,7 @@ pub(super) fn read_sketch(
                     target: target.into(),
                     face,
                 });
+                attachment_span = Some(plane.span());
                 (None, SketchPlane::from_face(face, [0.; 3]).orientation)
             } else {
                 let plane = options(*plane)?;
@@ -153,6 +157,7 @@ pub(super) fn read_sketch(
         origin,
         orientation,
         attachment,
+        attachment_span,
     })
 }
 
@@ -224,7 +229,12 @@ fn read_drawing(rhs: Tokens<'_>, variables: &BTreeSet<&str>) -> Result<Drawing, 
             Some("true") => true,
             _ => return Err("Invalid construction value".into()),
         };
-        return Ok(Drawing::Line { ends, construction });
+        let end_spans = ["from", "to"].map(|key| opts[key].span());
+        return Ok(Drawing::Line {
+            ends,
+            end_spans,
+            construction,
+        });
     }
     let [x, y] = read_pair(&opts, "at")?;
     match rhs.word(0) {

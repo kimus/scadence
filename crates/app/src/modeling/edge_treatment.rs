@@ -6,8 +6,12 @@ pub use signed::{candidate, mesh, preview_body, preview_token, publish, refresh,
 enum Selection {
     Box(Vec<model::BoxEdge>),
     Rim(Vec<model::SlotRim>),
+    PlanarRim(model::PlanarRim),
     Seam(Vec<model::StraightSeam>),
-    Edit(std::ops::Range<usize>),
+    Edit {
+        span: std::ops::Range<usize>,
+        binding: String,
+    },
 }
 
 pub(super) struct Draft {
@@ -21,11 +25,40 @@ pub(super) struct Draft {
     signed: Option<signed::Signed>,
 }
 
+pub(crate) fn replay_tool(tab: &mut Tab, feature: &model::Feature, target: &model::Feature) {
+    let (kind, span) = match &feature.geometry {
+        model::Geometry::EdgeTreatment { kind, amount, .. }
+        | model::Geometry::SeamTreatment { kind, amount, .. }
+        | model::Geometry::RimTreatment { kind, amount, .. } => (*kind, amount.clone()),
+        _ => return,
+    };
+    tab.model_ui.edge_treatment = Some(Draft {
+        kind,
+        revision: tab.document.revision(),
+        body: target.body.id.clone(),
+        amount: TextEdit::new(&tab.document.edit.text[span.clone()]),
+        selection: Selection::Edit {
+            span,
+            binding: feature.binding.clone(),
+        },
+        corner_error: None,
+        error: None,
+        signed: None,
+    });
+}
+
 pub(super) fn current(tab: &Tab) -> Option<&Draft> {
     tab.model_ui
         .edge_treatment
         .as_ref()
         .filter(|draft| draft.revision == tab.document.revision())
+}
+
+pub fn edited_binding(tab: &Tab) -> Option<&str> {
+    let Selection::Edit { binding, .. } = &current(tab)?.selection else {
+        return None;
+    };
+    Some(binding)
 }
 
 pub fn active(tab: &Tab) -> bool {
@@ -51,16 +84,20 @@ pub(super) fn start(tab: &mut Tab, kind: model::EdgeTreatment, tx: &mut Tx) {
                 .map(|rim| {
                     (
                         rim.id,
-                        Selection::Rim(
-                            rim.slot
-                                .map(|slot| {
-                                    let mut lip = slot.clone();
-                                    lip.reference.end = rim.slot_end;
-                                    lip
-                                })
-                                .into_iter()
-                                .collect(),
-                        ),
+                        if let Some(planar) = rim.planar {
+                            Selection::PlanarRim(planar)
+                        } else {
+                            Selection::Rim(
+                                rim.slot
+                                    .map(|slot| {
+                                        let mut lip = slot.clone();
+                                        lip.reference.end = rim.slot_end;
+                                        lip
+                                    })
+                                    .into_iter()
+                                    .collect(),
+                            )
+                        },
                     )
                 })
         })
@@ -88,6 +125,14 @@ pub(super) fn start(tab: &mut Tab, kind: model::EdgeTreatment, tx: &mut Tx) {
         }
         _ => None,
     };
+    let signed = if matches!(selection, Selection::PlanarRim(_)) {
+        let Some((anchor, outward)) = solid_selection::treatment_axis(tab) else {
+            return;
+        };
+        Some(signed::Signed::new(anchor, outward))
+    } else {
+        None
+    };
     tab.model_ui.edge_treatment = Some(Draft {
         kind,
         revision: tab.document.revision(),
@@ -96,7 +141,7 @@ pub(super) fn start(tab: &mut Tab, kind: model::EdgeTreatment, tx: &mut Tx) {
         amount,
         corner_error,
         error: None,
-        signed: None,
+        signed,
     });
     tx.focus_when_shown(format!("{}-{}", kind.call(), kind.field_key()), true);
 }
@@ -126,6 +171,10 @@ pub(super) fn editable<'a>(
 }
 
 pub(super) fn edit_selected(tab: &mut Tab, tx: &mut Tx) {
+    start_edit(tab, None, tx);
+}
+
+fn start_edit(tab: &mut Tab, axis: Option<([f64; 3], [f64; 3])>, tx: &mut Tx) {
     if !solid_selection::idle(tab) {
         return;
     }
@@ -141,11 +190,14 @@ pub(super) fn edit_selected(tab: &mut Tab, tx: &mut Tx) {
         kind,
         revision: tab.document.revision(),
         body: feature.body.id.clone(),
-        selection: Selection::Edit(span),
+        selection: Selection::Edit {
+            span,
+            binding: feature.binding.clone(),
+        },
         amount,
         corner_error: None,
         error: None,
-        signed: None,
+        signed: axis.map(|(anchor, direction)| signed::Signed::new(anchor, direction)),
     });
     tx.focus_when_shown(format!("{}-{}", kind.call(), kind.field_key()), true);
 }
@@ -247,8 +299,9 @@ fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
                 Selection::Rim(slots) => {
                     value < size[2] && slots.iter().all(|slot| value < slot.radius)
                 }
+                Selection::PlanarRim(rim) => value < size[rim.face.orientation().0],
                 Selection::Seam(seams) => seams.iter().all(|seam| value < seam.limit),
-                Selection::Edit(_) => true,
+                Selection::Edit { .. } => true,
             }
     }) else {
         let message = if !matches!(draft.selection, Selection::Box(_)) {
@@ -261,10 +314,10 @@ fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
         };
         return Err(message);
     };
-    if let Selection::Edit(span) = &draft.selection {
+    if let Selection::Edit { span, .. } = &draft.selection {
         return Ok(Prepared {
             range: span.clone(),
-            statement: value.to_string(),
+            statement: draft.amount.text.trim().to_owned(),
             output: None,
         });
     }
@@ -277,8 +330,8 @@ fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
                 Selection::Rim(ref slots) => {
                     !slots.is_empty() || model::top_rim_blank(&model, feature).is_some()
                 }
-                Selection::Seam(_) => true,
-                Selection::Edit(_) => unreachable!(),
+                Selection::Seam(_) | Selection::PlanarRim(_) => true,
+                Selection::Edit { .. } => unreachable!(),
             }
     }) else {
         return Err("The selected body is no longer editable".into());
@@ -311,6 +364,7 @@ fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
                     .join(", ")
             ),
         },
+        Selection::PlanarRim(rim) => format!("rim: {}", rim.source()),
         Selection::Seam(seams) => match seams.as_slice() {
             [one] => format!("seam: {}", one.reference.source()),
             many => format!(
@@ -321,7 +375,7 @@ fn prepare(tab: &Tab, draft: &Draft) -> Result<Prepared, String> {
                     .join(", ")
             ),
         },
-        Selection::Edit(_) => unreachable!(),
+        Selection::Edit { .. } => unreachable!(),
     };
     let statement = format!(
         "{leading}{before}const {output} = {}({target}, {{ {selection}, {}: {value} }});\n{after}",
@@ -387,7 +441,9 @@ const PANEL_WIDTH: f32 = 170.;
 
 pub(super) fn floating_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3])> {
     let draft = current(tab)?;
-    if !solid_selection::has_edges(tab, &draft.body) {
+    if !matches!(draft.selection, Selection::Edit { .. })
+        && !solid_selection::has_edges(tab, &draft.body)
+    {
         return None;
     }
     draft
@@ -403,7 +459,11 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         .zip(floating_axis(tab))
         .map(|(draft, (anchor, outward))| {
             let projection = Projection::current(tab, size);
-            let (delta, _) = projection.screen_axis(anchor, outward);
+            let (delta, _) = if matches!(draft.selection, Selection::Edit { .. }) {
+                projection.drag_axis(anchor, outward)
+            } else {
+                projection.screen_axis(anchor, outward)
+            };
             let length = delta[0].hypot(delta[1]);
             let direction = if length < 0.1 {
                 [0., 0.]

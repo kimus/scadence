@@ -373,6 +373,7 @@ struct Uploaded {
     framing: Framing,
     visible: bool,
     edge_reference: bool,
+    movie_ghost: bool,
     accented: bool,
     selected_patches: Vec<usize>,
     accented_edges: Vec<u32>,
@@ -454,6 +455,12 @@ impl Compositor<State> for Preview {
                     .map(|(_, mesh)| (None, mesh, None, true)),
             )
             .chain(
+                tab.movie_visual
+                    .meshes
+                    .iter()
+                    .map(|mesh| (None, mesh, None, false)),
+            )
+            .chain(
                 crate::modeling::extrude::mesh(tab)
                     .into_iter()
                     .chain(crate::modeling::edge_treatment::mesh(tab))
@@ -464,13 +471,16 @@ impl Compositor<State> for Preview {
         for (body, mesh, surface, scad_preview) in drawables {
             surfaces.push(surface.cloned());
             let surface = surface.map(Arc::as_ref);
-            let edge_reference = body.is_some_and(|id| {
-                !tab.model_ui.hidden_bodies.contains(id)
-                    && crate::modeling::edge_treatment::replaces_body(tab, id)
-            });
+            let movie_ghost = body.is_some_and(|id| tab.movie_visual.ghost.as_ref() == Some(id));
+            let edge_reference = movie_ghost
+                || body.is_some_and(|id| {
+                    !tab.model_ui.hidden_bodies.contains(id)
+                        && crate::modeling::edge_treatment::replaces_body(tab, id)
+                });
             let visible = !edge_reference
                 && body.is_none_or(|id| {
-                    !tab.model_ui.hidden_bodies.contains(id)
+                    ((!tab.movie_visual.focus && !tab.model_ui.hidden_bodies.contains(id))
+                        || tab.movie_visual.reveal.as_ref() == Some(id))
                         && !crate::modeling::extrude::replaces_body(tab, id)
                 });
             let extruding = crate::modeling::extrude::current(tab).is_some();
@@ -492,6 +502,7 @@ impl Compositor<State> for Preview {
             }
             let uploaded = &mut self.models[count];
             uploaded.edge_reference = edge_reference;
+            uploaded.movie_ghost = movie_ghost;
             uploaded.selected_patches.clear();
             uploaded.accented_edges.clear();
             uploaded.hover_patch = None;
@@ -501,8 +512,16 @@ impl Compositor<State> for Preview {
             {
                 use crate::modeling::solid_selection as selection;
                 if visible && !extruding {
-                    uploaded.selected_patches.extend(selection::faces(tab, id));
-                    uploaded.selected_patches.sort_unstable();
+                    if let Some((surface, binding)) =
+                        surface.zip(selection::picked_treatment(tab, id))
+                    {
+                        uploaded
+                            .selected_patches
+                            .extend(surface.treatment_patches(binding));
+                    } else {
+                        uploaded.selected_patches.extend(selection::faces(tab, id));
+                        uploaded.selected_patches.sort_unstable();
+                    }
                     uploaded.hover_patch = selection::hovered(tab, id);
                 }
                 if selection::has_edge_accent(tab, id)
@@ -514,6 +533,15 @@ impl Compositor<State> for Preview {
                         }),
                     );
                 }
+            }
+            if body.is_none()
+                && !scad_preview
+                && let Some((surface, binding)) =
+                    surface.zip(crate::modeling::edge_treatment::edited_binding(tab))
+            {
+                uploaded
+                    .selected_patches
+                    .extend(surface.treatment_patches(binding));
             }
             count += 1;
         }
@@ -702,7 +730,7 @@ impl Compositor<State> for Preview {
                         continue;
                     };
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    if model.visible && model.accented == accent {
+                    if model.visible && model.accented == accent || accent && model.movie_ghost {
                         pass.draw(0..6, surface.feature_edges.clone());
                     }
                     if accent && !model.accented {
@@ -879,6 +907,7 @@ fn upload(
         visible: true,
         accented: false,
         edge_reference: false,
+        movie_ghost: false,
         selected_patches: Vec::new(),
         accented_edges: Vec::new(),
         hover_patch: None,

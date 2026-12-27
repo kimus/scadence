@@ -26,10 +26,19 @@ enum Input {
     Solid {
         id: String,
         target: String,
+        moving: bool,
+        moving_axis: Option<usize>,
+        attachments: Vec<AttachmentTransfer>,
         faces: Vec<solid_selection::ExtrudableFace>,
         steps: Vec<String>,
         result_binding: String,
     },
+}
+
+struct AttachmentTransfer {
+    face: model::BoxFace,
+    before: Range<usize>,
+    declaration: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +83,7 @@ struct PreviewMesh {
     mesh: DraftMesh,
     replaced_neighbor: Option<String>,
     walls: Vec<model::SketchWall>,
+    slots: Vec<model::MoveSlot>,
 }
 
 impl Draft {
@@ -85,6 +95,10 @@ impl Draft {
 
     fn solid(&self) -> bool {
         matches!(self.input, Input::Solid { .. })
+    }
+
+    fn moving(&self) -> bool {
+        matches!(self.input, Input::Solid { moving: true, .. })
     }
 
     fn result(&self) -> Option<(&Overlap, ResultMode)> {
@@ -111,6 +125,36 @@ impl Draft {
                     "\nconst {binding} = extrude({selection}, {{ distance: {distance} }});"
                 )
                 .unwrap();
+            }
+            Input::Solid {
+                target,
+                faces,
+                steps,
+                moving: true,
+                attachments,
+                ..
+            } => {
+                let follows = |attachment: &AttachmentTransfer| {
+                    let handle = model::MoveHandle::Face(attachment.face).source();
+                    faces.iter().any(|face| face.reference == handle)
+                };
+                for attachment in attachments.iter().rev().filter(|a| follows(a)) {
+                    declarations.replace_range(attachment.before.clone(), "");
+                }
+                let handles = faces
+                    .iter()
+                    .map(|face| face.reference.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(declarations, "\nconst {} = moveFace({target}, {{ faces: [{handles}], distance: {distance} }});", steps[0]).unwrap();
+                for attachment in attachments.iter().filter(|a| follows(a)) {
+                    writeln!(
+                        declarations,
+                        "{};",
+                        attachment.declaration.trim_end_matches(';')
+                    )
+                    .unwrap();
+                }
             }
             Input::Solid {
                 target,
@@ -287,26 +331,102 @@ fn sketch_anchor(
 }
 
 pub(super) fn start_solid(tab: &mut Tab, tx: &mut Tx) -> Result<(), String> {
+    start_solid_tool(tab, false, None, tx)
+}
+
+pub(super) fn start_move(tab: &mut Tab, tx: &mut Tx) -> Result<(), String> {
+    start_move_on_axis(tab, None, tx)
+}
+
+pub(super) fn start_move_on_axis(
+    tab: &mut Tab,
+    axis: Option<usize>,
+    tx: &mut Tx,
+) -> Result<(), String> {
+    start_solid_tool(tab, true, axis, tx)
+}
+
+fn start_solid_tool(
+    tab: &mut Tab,
+    moving: bool,
+    axis: Option<usize>,
+    tx: &mut Tx,
+) -> Result<(), String> {
     let source = &tab.document.edit.text;
     let model = model::read(source)?;
-    let (target, faces) = solid_selection::extrudable_solid_faces(tab, &model)
-        .ok_or(if solid_selection::one_face_selected(tab) {
-            "This face can’t be extruded. Try a box face, a planar outside face of a finished sketch extrusion, or a straight wall of a convex profile."
-        } else {
-            "Select compatible planar faces on one body to extrude them together."
-        })?;
-    let steps = step_bindings(&model, faces.len());
+    let (target, faces) = if moving {
+        solid_selection::moveable_solid_faces(tab, &model, axis)
+            .ok_or("Select compatible Move Face handles on the same body")?
+    } else {
+        solid_selection::extrudable_solid_faces(tab, &model)
+            .ok_or(if solid_selection::one_face_selected(tab) {
+                "This face can’t be extruded. Try a box face, a planar outside face of a finished sketch extrusion, or a straight wall of a convex profile."
+            } else {
+                "Select compatible planar faces on one body to extrude them together."
+            })?
+    };
+    let steps = step_bindings(&model, if moving { 1 } else { faces.len() });
     let [_, result_binding] = model.next_output_bindings(["body", "overlap"]);
-    let site = model.declaration_site(source);
+    let mut site = model.declaration_site(source);
+    let attachments = if moving && target.has_box_faces() {
+        attachment_transfers(&model, source, &target.binding, &steps[0], &mut site)
+    } else {
+        Vec::new()
+    };
     let input = Input::Solid {
         id: target.body.id.clone(),
         target: target.binding.clone(),
+        moving,
+        moving_axis: axis,
+        attachments,
         faces,
         steps,
         result_binding,
     };
     start_draft(tab, input, site, tx);
     Ok(())
+}
+
+/// Only independent sketches tied to the current box step can be moved past
+/// the new declaration. Never rewrite an explicit historical or consumed sketch.
+fn attachment_transfers(
+    model: &model::Model,
+    source: &str,
+    target: &str,
+    output: &str,
+    site: &mut (Range<usize>, String, String),
+) -> Vec<AttachmentTransfer> {
+    let (range, prefix, _) = site;
+    let sketches: Vec<_> = model.sketches.iter().filter_map(|sketch| {
+        let attachment = sketch.attachment.as_ref().filter(|a| a.target == target)?;
+        let plane = sketch.attachment_span.as_ref()?;
+        if sketch.declaration.end > range.start || model.features.iter().any(|feature|
+            matches!(&feature.geometry, model::Geometry::Extrude { sketch: input, .. } if input == &sketch.item.id)
+        ) { return None; }
+        Some((sketch, attachment.face, plane))
+    }).collect();
+    let Some((first, _, _)) = sketches.first() else {
+        return Vec::new();
+    };
+    let start = first.declaration.start;
+    prefix.insert_str(0, &source[start..range.start]);
+    range.start = start;
+    sketches
+        .into_iter()
+        .map(|(sketch, face, plane)| {
+            let span = &sketch.declaration;
+            let mut declaration = source[span.clone()].to_owned();
+            declaration.replace_range(
+                plane.start - span.start..plane.end - span.start,
+                &format!("{output}.face({:?})", face.name()),
+            );
+            AttachmentTransfer {
+                face,
+                before: span.start - start..span.end - start,
+                declaration,
+            }
+        })
+        .collect()
 }
 
 fn step_bindings(model: &model::Model, count: usize) -> Vec<String> {
@@ -349,7 +469,7 @@ fn start_draft(
 
 pub(super) fn repick(tab: &mut Tab, ray: crate::solid_mesh::Ray) {
     let Some(Draft {
-        input: Input::Solid { id, .. },
+        input: Input::Solid { id, moving, .. },
         ..
     }) = current(tab)
     else {
@@ -386,9 +506,23 @@ pub(super) fn repick(tab: &mut Tab, ray: crate::solid_mesh::Ray) {
         .and_then(|draft| draft.preview.as_ref())
         .map(|preview| preview.walls.as_slice())
         .or(source_walls);
-    let Some(display_face) =
-        solid_selection::solid_face(&model, feature, displayed, patch, displayed_walls)
-    else {
+    let moving = *moving;
+    let source_slots = tab
+        .preview
+        .move_slots
+        .get(id)
+        .map_or(&[][..], Vec::as_slice);
+    let displayed_slots = current(tab)
+        .and_then(|draft| draft.preview.as_ref())
+        .map_or(source_slots, |preview| preview.slots.as_slice());
+    let pick = |mesh: &Geometry, patch, walls, slots: &[model::MoveSlot]| {
+        if moving {
+            solid_selection::movable_face(&model, feature, mesh, patch, slots, None)
+        } else {
+            solid_selection::solid_face(&model, feature, mesh, patch, walls)
+        }
+    };
+    let Some(display_face) = pick(displayed, patch, displayed_walls, displayed_slots) else {
         return;
     };
     // Only the original faces are eligible; newly generated draft faces are not references.
@@ -396,7 +530,7 @@ pub(super) fn repick(tab: &mut Tab, ray: crate::solid_mesh::Ray) {
         Some((patch, display_face))
     } else {
         (0..source_mesh.patches.len()).find_map(|i| {
-            solid_selection::solid_face(&model, feature, source_mesh, i, source_walls)
+            pick(source_mesh, i, source_walls, source_slots)
                 .filter(|face| face.reference == display_face.reference)
                 .map(|face| (i, face))
         })
@@ -417,7 +551,7 @@ pub(super) fn repick(tab: &mut Tab, ray: crate::solid_mesh::Ray) {
     } else {
         faces.push(face);
     }
-    *steps = step_bindings(&model, faces.len());
+    *steps = step_bindings(&model, if moving { 1 } else { faces.len() });
     draft.overlaps = None;
     draft.choice = None;
     invalidate_preview(draft, &mut tab.model_ui.draft_version);
@@ -496,11 +630,48 @@ fn accept_distance(tab: &mut Tab) {
     }
 }
 
+pub(crate) fn replay_sketch(
+    tab: &mut Tab,
+    sketch: &str,
+    boundary: Option<Boundary>,
+    anchor: [f64; 3],
+    normal: [f64; 3],
+    distance: f64,
+    field: &str,
+) {
+    tab.model_ui.extrude = Some(Draft {
+        base: tab.render_revision(),
+        version: 0,
+        input: Input::Sketch {
+            id: sketch.to_owned(),
+            binding: String::new(),
+            selection: String::new(),
+            boundary,
+            anchor,
+            normal,
+        },
+        range: 0..0,
+        prefix: String::new(),
+        suffix: String::new(),
+        field: TextEdit::new(field),
+        distance: Some(distance),
+        preview: None,
+        error: None,
+        overlaps: None,
+        choice: None,
+        pending_confirmation: false,
+    });
+}
+
 pub fn current(tab: &Tab) -> Option<&Draft> {
     tab.model_ui
         .extrude
         .as_ref()
         .filter(|draft| draft.base == tab.render_revision())
+}
+
+pub fn moving(tab: &Tab) -> bool {
+    current(tab).is_some_and(Draft::moving)
 }
 
 pub fn preview_token(tab: &Tab) -> Option<u64> {
@@ -517,7 +688,7 @@ pub fn candidate(tab: &Tab) -> Option<String> {
 
 pub fn overlap_probe(tab: &Tab) -> Option<String> {
     let draft = current(tab)?;
-    (draft.solid() && draft.overlaps.is_none()).then(|| draft.result_id().into())
+    (draft.solid() && !draft.moving() && draft.overlaps.is_none()).then(|| draft.result_id().into())
 }
 
 pub fn preview_body(tab: &Tab) -> Option<&str> {
@@ -534,7 +705,7 @@ pub fn publish(
         return;
     }
     let draft = tab.model_ui.extrude.as_mut().unwrap();
-    let probing = draft.solid() && draft.overlaps.is_none();
+    let probing = draft.solid() && !draft.moving() && draft.overlaps.is_none();
     match output.and_then(|mut out| {
         if let Input::Solid { steps, .. } = &draft.input
             && let Some(issue) = steps.iter().find_map(|step| out.step_issues.get(step))
@@ -558,9 +729,10 @@ pub fn publish(
             .sketch_walls
             .remove(draft.result_id())
             .unwrap_or_default();
-        Ok((mesh, out.overlaps, walls))
+        let slots = out.move_slots.remove(draft.result_id()).unwrap_or_default();
+        Ok((mesh, out.overlaps, walls, slots))
     }) {
-        Ok((mesh, overlaps, walls)) => {
+        Ok((mesh, overlaps, walls, slots)) => {
             if probing {
                 if !matches!(overlaps.as_slice(), [neighbor] if draft.choice.as_ref().is_some_and(|(id, _)| id == &neighbor.id))
                 {
@@ -584,6 +756,7 @@ pub fn publish(
                 mesh,
                 replaced_neighbor,
                 walls,
+                slots,
             });
             draft.error = None;
             draft.pending_confirmation = false;
@@ -792,7 +965,7 @@ fn result_icon(mode: ResultMode, ink: rune::Color) -> El {
     canvas(shape).size(16., 16.).inert()
 }
 
-fn selected_face_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3], bool)> {
+fn selected_face_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3], bool, bool)> {
     if !solid_selection::idle(tab) {
         return None;
     }
@@ -802,20 +975,67 @@ fn selected_face_axis(tab: &Tab) -> Option<([f64; 3], [f64; 3], bool)> {
             sketch_anchor(outline, Some(&boundary)).ok()?,
             outline.plane.normal(),
             false,
+            false,
         ));
     }
     solid_selection::face_selection(tab)?;
     let model = model::read(&tab.document.edit.text).ok()?;
-    let (_, faces) = solid_selection::extrudable_solid_faces(tab, &model)?;
+    let movable = solid_selection::moveable_solid_faces(tab, &model, None);
+    let moving = movable.is_some();
+    let (_, faces) = movable.or_else(|| solid_selection::extrudable_solid_faces(tab, &model))?;
     let face = faces.last()?;
-    Some((face.anchor, face.normal, true))
+    Some((face.anchor, face.normal, true, moving))
 }
 
 pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
+    if current(tab).is_none()
+        && solid_selection::selected_treatment(tab)
+            .is_some_and(crate::solid_mesh::TreatmentPick::is_treated)
+    {
+        return None;
+    }
+    let layer = || {
+        col()
+            .key("model-extrude-overlay")
+            .pin(Some(0.), Some(0.), None, None)
+            .size(size[0], size[1])
+    };
+    if let Some(overlay) = distance_overlay(tab, kit, size, None) {
+        return Some(layer().child(overlay));
+    }
+    if !solid_selection::idle(tab) || !solid_selection::one_face_selected(tab) {
+        return None;
+    }
+    let model = model::read(&tab.document.edit.text).ok()?;
+    let choices: Vec<_> = (0..3)
+        .filter_map(|axis| {
+            let (_, faces) = solid_selection::moveable_solid_faces(tab, &model, Some(axis))?;
+            let face = faces.first()?;
+            distance_overlay(tab, kit, size, Some((axis, face.anchor, face.normal)))
+        })
+        .collect();
+    (!choices.is_empty()).then(|| layer().children(choices))
+}
+
+fn distance_overlay(
+    tab: &Tab,
+    kit: &Kit,
+    size: [f32; 2],
+    alternative: Option<(usize, [f64; 3], [f64; 3])>,
+) -> Option<El> {
     let draft = current(tab);
-    let (anchor, normal, can_push) = if let Some(draft) = draft {
+    let resize_axis = alternative.map(|(axis, _, _)| axis).or_else(|| {
+        if let Input::Solid { moving_axis, .. } = &draft?.input {
+            *moving_axis
+        } else {
+            None
+        }
+    });
+    let (anchor, normal, can_push, moving) = if let Some(draft) = draft {
         let (anchor, normal) = draft.axis();
-        (anchor, normal, draft.solid())
+        (anchor, normal, draft.solid(), draft.moving())
+    } else if let Some((_, anchor, normal)) = alternative {
+        (anchor, normal, true, true)
     } else {
         selected_face_axis(tab)?
     };
@@ -864,8 +1084,15 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                 rune::Cursor::ResizeNs
             })
             .focusable(true)
-            .key("model-extrude-arrow")
-            .label("Drag extrusion distance")
+            .key(resize_axis.map_or_else(
+                || "model-extrude-arrow".into(),
+                |axis| format!("model-move-face-arrow-{}", ["X", "Y", "Z"][axis]),
+            ))
+            .label(if moving {
+                "Drag to Move Face"
+            } else {
+                "Drag extrusion distance"
+            })
             .child(
                 canvas(
                     Shape::new()
@@ -888,7 +1115,9 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
                         d.data_xy[0] =
                             current(tab).and_then(|draft| draft.distance).unwrap_or(0.) as f32;
                     } else if solid_selection::idle(tab) {
-                        let started = if can_push {
+                        let started = if moving {
+                            start_move_on_axis(tab, resize_axis, tx)
+                        } else if can_push {
                             start_solid(tab, tx)
                         } else {
                             solid_selection::extrude_regions(tab, tx)
@@ -939,6 +1168,10 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         .inert()
     };
     let overlay = col()
+        .key(resize_axis.map_or_else(
+            || "model-extent-draft".into(),
+            |axis| format!("model-extent-draft-{axis}"),
+        ))
         .pin(Some(0.), Some(0.), None, None)
         .size(size[0], size[1])
         .child(shaft)
@@ -947,7 +1180,11 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         return Some(overlay);
     };
     let input = TextInput::new(&draft.field)
-        .label("Extrusion distance in millimeters")
+        .label(if moving {
+            "Move distance in millimeters"
+        } else {
+            "Extrusion distance in millimeters"
+        })
         .on_edit_opt(move |s: &mut State| {
             s.tabs
                 .get_mut(id)?
@@ -966,7 +1203,11 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
     let field = parameters::stepped_input(
         input,
         kit,
-        "extrusion distance",
+        if moving {
+            "move distance"
+        } else {
+            "extrusion distance"
+        },
         "model-extrude-distance",
         distance_steps(tab, draft),
         move |s: &mut State, tx: &mut Tx, next: f64| {
@@ -1014,7 +1255,7 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
     }
     .or(draft
         .pending_confirmation
-        .then_some("Wait for the current extrusion preview, then confirm."))
+        .then_some("Wait for the current preview, then confirm."))
     .or(draft
         .overlaps
         .as_ref()
@@ -1058,6 +1299,9 @@ mod tests {
             input: Input::Solid {
                 id: "plate".into(),
                 target: "plate".into(),
+                moving: false,
+                moving_axis: None,
+                attachments: Vec::new(),
                 faces: vec![solid_selection::ExtrudableFace {
                     reference: "face(\"right\")".into(),
                     anchor: [10., 5., 5.],

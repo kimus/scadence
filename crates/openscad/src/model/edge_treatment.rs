@@ -180,6 +180,7 @@ pub(super) fn read(
         if options.len() != 2 {
             return Err("Choose either edges, rim, or rims".into());
         }
+        let mut planar = None;
         let openings = if let Some(rim) = options.get("rim") {
             if rim.text() == "\"top\"" {
                 if top_rim_blank(model, feature).is_none() {
@@ -187,6 +188,24 @@ pub(super) fn read(
                         "{label} needs the complete top outer rim of a rounded box or its Subtract result"
                     ));
                 }
+                Vec::new()
+            } else if let Ok(properties) = rim.options()
+                && properties.contains_key("face")
+            {
+                let read = |key| {
+                    properties
+                        .get(key)
+                        .and_then(|value| serde_json::from_str::<String>(value.text()).ok())
+                };
+                let face = read("face")
+                    .and_then(|name| BoxFace::from_name(&name))
+                    .ok_or("Expected a named planar rim face")?;
+                let inner = match (properties.len(), read("loop").as_deref()) {
+                    (2, Some("outer")) => false,
+                    (2, Some("inner")) => true,
+                    _ => return Err("Planar rim needs loop: \"outer\" or \"inner\"".into()),
+                };
+                planar = Some(PlanarRim { face, inner });
                 Vec::new()
             } else {
                 vec![rim::slots::read_slot(*rim)?]
@@ -242,6 +261,7 @@ pub(super) fn read(
                 target: target.into(),
                 amount: amount.span(),
                 openings,
+                planar,
             },
         });
         return Ok(());

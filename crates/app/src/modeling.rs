@@ -9,7 +9,7 @@ use crate::{State, files, preview::Projection, tabs::Tab};
 
 pub mod edge_treatment;
 pub mod extrude;
-mod linear_pattern;
+pub(crate) mod linear_pattern;
 pub use linear_pattern::confirm as confirm_linear_pattern;
 pub mod parameters;
 pub mod placement;
@@ -210,13 +210,33 @@ fn visibility_button(tab: &Tab, item: &model::Item, key: &str, kit: &Kit) -> El 
     .key(format!("model-item-eye-{key}"))
 }
 
+fn displayed_model(tab: &Tab) -> Result<model::Model, String> {
+    let source = &tab.document.edit.text;
+    match tab.replay_boundary {
+        Some(end) => model::read_through(source, end),
+        None => model::read(source),
+    }
+}
+
+pub(crate) fn clear_replay_tools(tab: &mut Tab) {
+    tab.model_ui.workspace = Default::default();
+    tab.model_ui.extrude = None;
+    tab.model_ui.pattern = None;
+    tab.model_ui.edge_treatment = None;
+}
+
+pub(super) fn sync_replay_visibility(tab: &mut Tab) {
+    tab.model_ui.visibility_revision = None;
+    sync_visibility(tab);
+}
+
 pub fn sync_visibility(tab: &mut Tab) -> bool {
     let revision = tab.document.revision();
     if tab.model_ui.visibility_revision == Some(revision) {
         return false;
     }
     tab.model_ui.visibility_revision = Some(revision);
-    let Ok(model) = model::read(&tab.document.edit.text) else {
+    let Ok(model) = displayed_model(tab) else {
         return false;
     };
     let sketches = model
@@ -443,6 +463,8 @@ pub fn cancel_tools(tab: &mut Tab) -> bool {
 enum Glyph {
     Box,
     Line,
+    Trim,
+    Extend,
     Slot,
     Pattern,
     Face,
@@ -521,6 +543,16 @@ fn action(label: impl Into<String>, glyph: Glyph) -> RailAction {
                 &[[3., 13.], [13., 3.]],
                 &[[2., 13.], [4., 13.]],
                 &[[12., 3.], [14., 3.]],
+            ],
+            Glyph::Trim => &[
+                &[[2., 11.], [8., 11.]],
+                &[[11., 11.], [14., 11.]],
+                &[[11., 3.], [5., 14.]],
+            ],
+            Glyph::Extend => &[
+                &[[2., 8.], [12., 8.]],
+                &[[9., 5.], [12., 8.], [9., 11.]],
+                &[[14., 3.], [14., 13.]],
             ],
             Glyph::Slot => &[&[
                 [4., 5.],
@@ -631,6 +663,57 @@ fn tool_panel_position([x, y]: [f32; 2], [width, height]: [f32; 2], [w, h]: [f32
     ]
 }
 
+fn replay_click_tools(dock: El, kit: &Kit, click: &crate::movie_presentation::Click) -> El {
+    use crate::movie_presentation::Tool;
+    let button = |label: &str, glyph, key, selected| {
+        let mut item = action(label, glyph);
+        if selected && click.down() {
+            item.button = item
+                .button
+                .variant(rune_kit_core::IconButtonVariant::Contrast)
+                .pressed(true);
+        }
+        item.build(kit, key)
+            .children(selected.then(|| click.marker()))
+    };
+    let dock = dock
+        .child(button(
+            "Sketch",
+            Glyph::Face,
+            "model-sketch",
+            click.tool == Tool::Sketch,
+        ))
+        .child(button(
+            "Solids",
+            Glyph::Box,
+            "model-solids",
+            click.tool == Tool::Solids,
+        ));
+    let (label, glyph, key) = match click.tool {
+        Tool::Box => ("Box", Glyph::Box, "model-box"),
+        Tool::Extrude => ("Extrude", Glyph::Extrude, "model-extrude"),
+        Tool::Pattern => ("Linear Pattern", Glyph::Pattern, "model-linear-pattern"),
+        Tool::Split => ("Split", Glyph::Split, "model-split"),
+        Tool::MoveFace => ("Move Face", Glyph::Extrude, "model-move-face"),
+        Tool::Subtract => ("Subtract", Glyph::Subtract, "model-subtract"),
+        Tool::Intersect => ("Intersect", Glyph::Intersect, "model-intersect"),
+        Tool::Cutter => (
+            click.label.as_deref().unwrap_or("Cutter"),
+            Glyph::Box,
+            "movie-cutter",
+        ),
+        Tool::Chamfer => ("Chamfer", Glyph::Chamfer, "model-chamfer"),
+        Tool::Fillet => ("Fillet", Glyph::Fillet, "model-fillet"),
+        _ => return dock,
+    };
+    dock.children((click.tool == Tool::Cutter).then(|| {
+        text("Choose a solid cutter")
+            .font(type_::BODY)
+            .color(kit.c.text_muted)
+    }))
+    .child(button(label, glyph, key, true))
+}
+
 fn tools(tab: &Tab, kit: &Kit) -> El {
     let id = tab.id;
     let rail = || {
@@ -641,6 +724,14 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
             .key("model-action-rail")
     };
     let mut dock = rail();
+    if let Some(click) = tab
+        .movie_visual
+        .click
+        .as_ref()
+        .filter(|click| click.tool.sketch_key().is_none())
+    {
+        return replay_click_tools(dock, kit, click);
+    }
     if workspace::active(tab) {
         return dock.child(workspace::controls(tab, kit));
     }
@@ -718,6 +809,8 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
     if let Some(rim) = rim.as_ref().filter(|rim| !rim.complete) {
         let (label, key) = if rim.slot.is_some() {
             ("Select Slot Rim", "model-select-slot-rim")
+        } else if rim.planar.is_some_and(|rim| rim.inner) {
+            ("Select Inner Rim", "model-select-inner-rim")
         } else {
             ("Select Outer Rim", "model-select-outer-rim")
         };
@@ -812,9 +905,60 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
                 .build(kit, "model-extrude"),
         );
     }
+    let mut resize_available = solid_selection::moveable_solid_faces(tab, &model, None).is_some();
+    if resize_available {
+        dock = dock.child(
+            action("Move Face", Glyph::Extrude)
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    if let Some(tab) = state.tabs.get_mut(id)
+                        && let Err(error) = extrude::start_move(tab, tx)
+                    {
+                        tab.model_ui.extrude_face_hint = Some(error);
+                    }
+                })
+                .build(kit, "model-move-face"),
+        );
+    } else if solid_selection::one_face_selected(tab) {
+        for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if solid_selection::moveable_solid_faces(tab, &model, Some(axis)).is_some() {
+                resize_available = true;
+                dock = dock.child(
+                    action(format!("Move Face · {label}"), Glyph::Extrude)
+                        .on_press(move |state: &mut State, tx: &mut Tx| {
+                            if let Some(tab) = state.tabs.get_mut(id)
+                                && let Err(error) = extrude::start_move_on_axis(tab, Some(axis), tx)
+                            {
+                                tab.model_ui.extrude_face_hint = Some(error);
+                            }
+                        })
+                        .build(kit, &format!("model-move-face-{label}")),
+                );
+            }
+        }
+    }
+    use crate::solid_mesh::TreatmentPick;
+    let hint = match solid_selection::selected_treatment(tab) {
+        Some(TreatmentPick::Ambiguous) => {
+            Some("This face has no unique treatment. Choose a step in History.")
+        }
+        Some(TreatmentPick::Step(_)) if !resize_available => {
+            Some("This finish is editable, but its resize target is unavailable.")
+        }
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        dock = dock.child(
+            text(hint)
+                .font(type_::LABEL)
+                .color(kit.c.text_muted)
+                .max_w(190.)
+                .wrap()
+                .key("model-treatment-pick-hint"),
+        );
+    }
     if solid_selection::face_selection(tab).is_some() {
         dock = dock.child(
-            action("Extrude", Glyph::Extrude)
+            action("Extrude Face", Glyph::Extrude)
                 .on_press(move |state: &mut State, tx: &mut Tx| {
                     if let Some(tab) = state.tabs.get_mut(id)
                         && let Err(error) = extrude::start_solid(tab, tx)
@@ -1069,7 +1213,8 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
     let ink = sketch_faces::INK;
     let mut shape = Shape::new();
     for outline in &tab.preview.outline {
-        if tab.model_ui.hidden_sketches.contains(&outline.id)
+        if (tab.movie_visual.focus || tab.model_ui.hidden_sketches.contains(&outline.id))
+            && tab.movie_visual.reveal.as_ref() != Some(&outline.id)
             && workspace::id(tab) != Some(outline.id.as_str())
         {
             continue;
@@ -1099,7 +1244,37 @@ pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
             );
         }
     }
-    shape = workspace::paint(tab, shape, projection);
+    if tab.replay_boundary.is_none() {
+        shape = workspace::paint(tab, shape, projection, [w, h]);
+    }
+    for path in &tab.movie_visual.strokes {
+        shape = shape.stroke(
+            path.iter().copied().map(project).collect::<Vec<_>>(),
+            2.2,
+            ink,
+        );
+    }
+    for path in &tab.movie_visual.highlights {
+        shape = shape.stroke(
+            path.iter().copied().map(project).collect::<Vec<_>>(),
+            3.,
+            sketch_faces::HIGHLIGHT_INK,
+        );
+    }
+    for &point in &tab.movie_visual.dots {
+        let [x, y] = project(point);
+        let ring = |radius: f32| {
+            (0..12)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 12.;
+                    [x + radius * angle.cos(), y + radius * angle.sin()]
+                })
+                .collect::<Vec<_>>()
+        };
+        shape = shape
+            .fill(ring(5.), rune::Color::srgb(0x171b22))
+            .fill(ring(3.4), sketch_faces::HIGHLIGHT_INK);
+    }
     shape = sketch_faces::paint(tab, shape, project);
     shape = placement::paint(tab, shape, projection);
     shape = extrude::paint(tab, shape, projection);
@@ -1144,7 +1319,8 @@ impl Field {
             Self::Distance(id) => match &model.by_binding(id)?.geometry {
                 model::Geometry::Extrude { distance, .. }
                 | model::Geometry::SolidExtrude { distance, .. }
-                | model::Geometry::WallMove { distance, .. } => Some(distance.clone()),
+                | model::Geometry::WallMove { distance, .. }
+                | model::Geometry::MoveFace { distance, .. } => Some(distance.clone()),
                 model::Geometry::EdgeTreatment { amount, .. }
                 | model::Geometry::SeamTreatment { amount, .. }
                 | model::Geometry::RimTreatment { amount, .. } => Some(amount.clone()),
@@ -1408,7 +1584,7 @@ fn group_glyph(open: bool, ink: rune::Color) -> El {
 fn items(tab: &Tab, kit: &Kit) -> El {
     let theme = tok::theme(true);
     let id = tab.id;
-    let parsed = model::read(&tab.document.edit.text);
+    let parsed = displayed_model(tab);
     let mut list = col().w_full().gap(1.0);
     for (kind, title, key) in [
         (ItemKind::Body, "Bodies", "body"),
@@ -1577,7 +1753,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 .key("history-retry-preview"),
         );
     }
-    if let Ok(model) = model::read(&tab.document.edit.text) {
+    if let Ok(model) = displayed_model(tab) {
         let mut steps = Vec::new();
         for (i, sketch) in model.sketches.iter().enumerate() {
             let binding = &sketch.item.id;
@@ -1778,6 +1954,29 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 continue;
             }
 
+            if matches!(feature.geometry, model::Geometry::Imported(_)) {
+                let mut step = col()
+                    .w_full()
+                    .gap(4.0)
+                    .key(format!("history-imported-{binding}"))
+                    .child(
+                        text(format!("Imported Geometry · {}", feature.body.name))
+                            .font(type_::BODY)
+                            .color(theme.text),
+                    )
+                    .child(
+                        text("Embedded mesh · no editable feature history")
+                            .font(type_::LABEL)
+                            .color(theme.text_secondary)
+                            .wrap(),
+                    );
+                if let Some(issue) = issue {
+                    step = step.child(issue_label(kit, issue));
+                }
+                steps.push((feature.declaration.start, step));
+                continue;
+            }
+
             let key = if binding == "body_1"
                 && matches!(feature.geometry, model::Geometry::Extrude { .. })
             {
@@ -1805,9 +2004,13 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
             ));
             if open {
                 match &feature.geometry {
+                    model::Geometry::Imported(_) => {
+                        unreachable!("imported geometry has no editable fields")
+                    }
                     model::Geometry::Extrude { .. }
                     | model::Geometry::SolidExtrude { .. }
-                    | model::Geometry::WallMove { .. } => {
+                    | model::Geometry::WallMove { .. }
+                    | model::Geometry::MoveFace { .. } => {
                         let label = match &feature.geometry {
                             model::Geometry::SolidExtrude { face, .. } => {
                                 Some(format!("Face · {}", face.name()))
@@ -1815,6 +2018,13 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                             model::Geometry::WallMove { wall, .. } => {
                                 Some(format!("Wall · {}", wall[0]))
                             }
+                            model::Geometry::MoveFace { faces, .. } => Some(
+                                faces
+                                    .iter()
+                                    .map(model::MoveHandle::label)
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
                             _ => None,
                         };
                         if let Some(label) = label {
@@ -1849,14 +2059,25 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                                 kind.field(),
                             ));
                     }
-                    model::Geometry::RimTreatment { kind, openings, .. } => {
+                    model::Geometry::RimTreatment {
+                        kind,
+                        openings,
+                        planar,
+                        ..
+                    } => {
                         step = step
                             .child(
-                                text(match openings.as_slice() {
-                                    [] => "Top outer rim".into(),
-                                    [opening] if opening.end.is_some() => "Rounded slot end".into(),
-                                    [_] => "Top opening rim".into(),
-                                    many => format!("{} opening rims", many.len()),
+                                text(if let Some(planar) = planar {
+                                    planar.label()
+                                } else {
+                                    match openings.as_slice() {
+                                        [] => "Top outer rim".into(),
+                                        [opening] if opening.end.is_some() => {
+                                            "Rounded slot end".into()
+                                        }
+                                        [_] => "Top opening rim".into(),
+                                        many => format!("{} opening rims", many.len()),
+                                    }
                                 })
                                 .font(type_::BODY)
                                 .color(theme.text_secondary),
@@ -1948,6 +2169,7 @@ pub fn history(tab: &Tab, kit: &Kit) -> El {
                 let result = match feature.geometry {
                     model::Geometry::SolidExtrude { mode, .. } => mode.label(),
                     model::Geometry::WallMove { .. } => "Add to Body",
+                    model::Geometry::MoveFace { .. } => "Resize body",
                     model::Geometry::EdgeTreatment {
                         kind: model::EdgeTreatment::Chamfer,
                         ..
