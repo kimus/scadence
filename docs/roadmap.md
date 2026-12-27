@@ -4,7 +4,7 @@ Scadence is native parametric CAD for direct modeling and editable history. The 
 
 ## Released baseline
 
-[v0.1.0](https://github.com/kimus/scadence/releases/tag/v0.1.0) is available for Apple silicon; we support the latest macOS. It includes world-plane sketching, Extrude, Booleans, Split, Linear Pattern, and Fillet and Chamfer on supported edges. The [finished pegboard](../examples/pegboard-finished.scadence) demonstrates a 200 × 200 mm part with 50 staggered slots and editable History. Windows, Linux, iOS, and Android remain future platform work.
+The [latest release](https://github.com/kimus/scadence/releases/latest) is available for Apple silicon; we support the latest macOS. The modeling tools include world-plane and box-face sketching, Extrude, Booleans, Split, Linear Pattern, and Fillet and Chamfer on supported edges. The [finished pegboard](../examples/pegboard-finished.scadence) demonstrates a 200 × 200 mm part with 50 staggered slots and editable History. Windows, Linux, iOS, and Android remain future platform work.
 
 Everything below describes the intended scope, not a promise of availability or dates.
 
