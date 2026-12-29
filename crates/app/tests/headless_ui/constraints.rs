@@ -36,6 +36,92 @@ fn sketch_projection(tree: &Tree, center: [f64; 3], radius: f64) -> Projection {
     not(target_os = "macos"),
     ignore = "headless GPU workflow verified on macOS"
 )]
+fn fixed_point_marker_selects_the_lock_and_unlocks_only_that_point() {
+    let ui = Headless::new();
+    let model = ui.path("locked-bracket.scadence");
+    let source = include_str!("../../../../examples/constrained-bracket.scadence");
+    fs::write(&model, source).unwrap();
+    let marker = "constraint-fixed-point-bottom.from";
+    let icon = "constraint-lock-icon-bottom.from";
+    let enter = with(&open(&model), [tap(0.92, "model-item-sketch")]);
+    let sketch = large(&ui, "visible-lock-marker", &enter, 1.34);
+    assert_eq!(sketch.item(marker)["label"], "Locked point bottom.from");
+    assert!(sketch.find(icon).is_none());
+
+    let marker_center = |view: &Tree| {
+        let rect = &view.item(marker)["rect"];
+        [
+            rect[0].as_f64().unwrap() + 10.,
+            rect[1].as_f64().unwrap() + 10.,
+        ]
+    };
+    let [x, y, w, h] = sketch.rect();
+    let center = [x + w / 2., y + h / 2.];
+    let start = marker_center(&sketch);
+    let wheel = |t, dy| json!({"t":t,"type":"wheel","dy":dy,"x":x+w*0.68,"y":y+h*0.68});
+    let zoom_out = with(&enter, [wheel(1.48, -110)]);
+    let zoomed = large(&ui, "lock-marker-first-zoom-frame", &zoom_out, 1.55);
+    let expected = std::array::from_fn::<_, 2, _>(|axis| {
+        center[axis] + (start[axis] - center[axis]) * (-0.55_f64).exp()
+    });
+    let check_position = |view: &Tree, expected: [f64; 2]| {
+        let actual = marker_center(view);
+        assert!(
+            (actual[0] - expected[0]).hypot(actual[1] - expected[1]) < 2.,
+            "marker {actual:?}, expected {expected:?}"
+        );
+    };
+    check_position(&zoomed, expected);
+    let reset = large(
+        &ui,
+        "lock-marker-zoom-back",
+        &with(&zoom_out, [wheel(1.74, 110)]),
+        1.81,
+    );
+    check_position(&reset, start);
+
+    let pick = with(&enter, [tap(1.48, marker)]);
+    let selected = large(&ui, "select-lock-marker", &pick, 1.97);
+    selected.item(icon);
+    selected.item("constraint-unlock");
+    assert_eq!(selected.item("constraint-operands")["text"], "bottom.from");
+    assert!(selected.find("add-constraint-fixed").is_none());
+
+    let unlock = with(&pick, [tap(2.12, "constraint-unlock")]);
+    let immediately = large(&ui, "unlock-no-stale-marker", &unlock, 2.34);
+    assert!(immediately.has_text("locked-bracket.scadence*"));
+    assert!(immediately.find(marker).is_none() && immediately.find(icon).is_none());
+    let result = large(
+        &ui,
+        "unlock-point",
+        &with(&unlock, [menu(2.85, "file-save")]),
+        3.40,
+    );
+    assert!(result.find(marker).is_none() && result.find(icon).is_none());
+    assert!(result.has_text("Under-constrained"));
+    let saved = fs::read_to_string(&model).unwrap();
+    assert!(!saved.contains("fixed({"));
+    assert!(saved.contains("bl: coincident({refs:[\"left.to\",\"bottom.from\"]})"));
+    assert!(saved.contains("width: length({refs:[\"bottom\"],value:width})"));
+
+    fs::write(&model, source).unwrap();
+    let undo = with(
+        &unlock,
+        [
+            json!({"t":2.76,"type":"key","name":"z","cmd":true}),
+            menu(3.21, "file-save"),
+        ],
+    );
+    let undone = large(&ui, "undo-unlock", &undo, 3.77);
+    undone.item(marker);
+    assert_eq!(fs::read_to_string(model).unwrap(), source);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "headless GPU workflow verified on macOS"
+)]
 fn constrained_sketches_resize_repair_and_switch_documents() {
     let ui = Headless::new();
     let board = ui.path("bracket.scadence");

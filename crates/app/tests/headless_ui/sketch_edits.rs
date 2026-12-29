@@ -15,6 +15,53 @@ fn hint(view: &Tree) -> &str {
     not(target_os = "macos"),
     ignore = "headless GPU workflow verified on macOS"
 )]
+fn line_endpoint_snaps_to_an_edge_and_the_grid() {
+    let ui = Headless::new();
+    let model = ui.path("edge-grid.scadence");
+    let source = sketch("guide: line({ from: [11,-30], to: [11,30] })");
+    fs::write(&model, &source).unwrap();
+    let open = with(&open(&model), [tap(0.83, "model-item-sketch")]);
+    let rect = ui.run("edge-grid-sketch", &open, 1.14).rect();
+    let frame = Projection {
+        pitch: -FRAC_PI_2,
+        yaw: 0.,
+        ..Projection::orbit(rect, [0.; 3], 50.)
+    };
+    for (name, grid_off, expected_y) in [
+        ("edge-with-grid", false, 10.),
+        ("edge-without-grid", true, 10.7),
+    ] {
+        fs::write(&model, &source).unwrap();
+        let mut steps = open.clone();
+        if grid_off {
+            steps.push(tap(1.19, "sketch-grid-snap"));
+        }
+        steps.extend([
+            key(1.45, "l"),
+            click(1.74, frame.screen([-16., -13., 0.])),
+            click(2.07, frame.screen([11.4, 10.7, 0.])),
+            menu(2.64, "file-save"),
+        ]);
+        ui.run(name, &steps, 3.13);
+        let saved = fs::read_to_string(&model).unwrap();
+        assert!(saved.contains("edge: \"guide.line\""), "{saved}");
+        let rendered = scadence_openscad::render_model_sketches(&saved, None)
+            .result
+            .unwrap();
+        let topology = rendered.outline[0].topology.as_ref().unwrap();
+        let [_, [x, y]] = topology.sketch_line("line_1").unwrap();
+        assert!(
+            (x - 11.).abs() < 1e-7 && (y - expected_y).abs() < 1e-4,
+            "{name}: endpoint [{x}, {y}]"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "headless GPU workflow verified on macOS"
+)]
 fn trim_extend_delete_and_undo_preserve_sketch_references() {
     let ui = Headless::new();
     let model = ui.path("lines.scadence");

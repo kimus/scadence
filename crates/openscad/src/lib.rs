@@ -230,6 +230,7 @@ fn evaluate_sketch(
         topology: None,
         topology_error: None,
         constraints: None,
+        locked_points: BTreeMap::new(),
     };
     let evaluated = match model::face::geometry(sketch, source, |fields| {
         sketch_values(parameters, fields, resolver, directory)
@@ -271,7 +272,18 @@ fn evaluate_sketch(
         }
     }
     match evaluated.topology {
-        Ok(topology) => outline.topology = Some(topology),
+        Ok(topology) => {
+            for relation in &sketch.constraints {
+                if relation.kind == model::sketch_constraints::Kind::Fixed
+                    && let [reference] = relation.refs.as_slice()
+                    && let [path] = topology.constraint_paths(reference).as_slice()
+                    && let [point] = path.as_slice()
+                {
+                    outline.locked_points.insert(reference.clone(), *point);
+                }
+            }
+            outline.topology = Some(topology);
+        }
         Err(message) => outline.topology_error = Some(message),
     }
     rendered.outline.push(outline);
@@ -1172,6 +1184,7 @@ pub struct SketchOutline {
     pub topology: Option<model::face::Topology>,
     pub topology_error: Option<String>,
     pub constraints: Option<model::sketch_constraints::Report>,
+    pub locked_points: BTreeMap<String, model::face::Point>,
 }
 
 #[derive(Debug)]

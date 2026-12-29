@@ -9,6 +9,7 @@ mod coordinates;
 mod guides;
 mod line_edit;
 
+pub use constraints::markers as constraint_markers;
 pub use guides::poll as poll_guides;
 
 #[derive(Default)]

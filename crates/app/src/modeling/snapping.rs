@@ -105,7 +105,8 @@ pub fn overlay(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
         let r = 4.;
         shape = shape.fill(
             vec![[x - r, y], [x, y - r], [x + r, y], [x, y + r]],
-            rune::Color::srgb(0x49d584),
+            // Green is reserved for an explicitly locked sketch point.
+            rune::Color::srgb(0xa6b0bd),
         );
     }
     for (site, world) in outline.into_iter().flat_map(sites) {

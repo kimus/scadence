@@ -503,6 +503,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
             .children(modeling::snapping::overlay(tab, kit, size))
             .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))
+            .children(modeling::workspace::constraint_markers(tab, kit, size))
             .children(modeling::workspace::dimensions(tab, kit, size))
             .children(movie_presentation::label(tab, kit))
             .children(modeling::selection_badge(tab, kit))

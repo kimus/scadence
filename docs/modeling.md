@@ -130,9 +130,11 @@ simplified example, not a migration of the detailed OpenSCAD model.
 **Snap** (the magnet in the viewport toolbar) starts on for each model tab.
 In Sketch mode, the active sketch shows hollow rings for endpoints and corners,
 purple squares for edge midpoints, blue dots for centers, crosses for
-intersections, and a green mark for the local origin. These markers disappear
+intersections, and a gray diamond for the local origin. These markers disappear
 when you exit sketching.
 When drawing a **Line**, hover a marker to see its type, then click to snap.
+With **Grid** on, sliding along a straight edge snaps to grid lines without
+leaving the edge. On a slope, the grid steps follow the edge’s dominant axis.
 Linked points follow their source geometry; a crossing marked **Intersection
 (fixed)** is stored as a coordinate because its edge pair crosses more than
 once.
@@ -195,8 +197,11 @@ end), then choose **Constraints**. Click a point or curve and Shift-click to
 select a second one. The available relations depend on that selection. Driving
 lengths, horizontal and vertical offsets, and radii can use a model parameter or
 an expression. A constraint row highlights its geometry; a driving row can be
-edited, and any row can be removed. Free Line saves numeric endpoints rather
-than directional snap links; snapping alone does not save a solver relation.
+edited, and any row can be removed. Explicitly locked points have a green dot;
+the sketch origin is a gray diamond. Click a green dot in Select or Constraints
+to see its lock icon and **Unlock** it without
+removing other relations. Free Line saves numeric endpoints rather than
+directional snap links; snapping alone does not save a solver relation.
 
 The first set covers fixed points, coincidence, horizontal/vertical,
 parallel/perpendicular, concentricity, equal lengths or radii, and line-to-arc

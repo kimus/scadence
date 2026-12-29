@@ -47,6 +47,18 @@ impl Constraint {
     }
 }
 
+// Use the dominant axis to snap along the edge without rounding off it.
+fn grid_on_edge([a, b]: [[f64; 2]; 2], point: [f64; 2], step: f64) -> Option<(f64, [f64; 2])> {
+    let d = slot_delta(a, b);
+    let axis = usize::from(d[1].abs() > d[0].abs());
+    if d[axis] == 0. {
+        return None;
+    }
+    let grid = snapping::quantize(point[axis], step);
+    let t = ((grid - a[axis]) / d[axis]).clamp(0., 1.);
+    Some((t, std::array::from_fn(|i| a[i] + t * d[i])))
+}
+
 // Round the readout, not the geometry or the value in an exact-entry field.
 pub(super) fn display(n: f64) -> String {
     let label = format!("{n:.8}");
@@ -139,31 +151,49 @@ pub(super) fn point(
     if guide_snap.as_ref().is_some_and(|s| s.crossing) {
         return guide_snap.map(guided);
     }
+    let grid = snapping::grid_step(tab);
     if !tab.model_ui.snap_disabled
         && let Some(topology) = topology
         && let Some((edge, t, xy)) = topology.snap(raw, 7. * units)
         && constraint.accepts(xy)
     {
+        let span = topology
+            .straight_edges()
+            .find_map(|(key, span)| (key == edge).then_some(span));
+        let (t, xy) = grid
+            .filter(|_| matches!(tool, Tool::Line | Tool::FreeLine))
+            .zip(span)
+            .and_then(|(step, span)| grid_on_edge(span, xy, step))
+            .filter(|(_, point)| constraint.accepts(*point))
+            .unwrap_or((t, xy));
         let mut p = fixed(xy);
         if tool == Tool::Line {
             p.source = format!("{{ edge: {edge:?}, t: {t:.10} }}");
         }
-        p.feedback = topology
-            .straight_edges()
-            .find(|(key, _)| *key == edge)
-            .map(|(_, span)| EdgeFeedback::Edge(span.map(|p| plane.world(p))));
+        p.feedback = span.map(|span| EdgeFeedback::Edge(span.map(|p| plane.world(p))));
         return Some(p);
     }
     if let Some(snap) = guide_snap {
         return Some(guided(snap));
     }
-    let grid = (!tab.model_ui.grid_snap_disabled).then(|| crate::preview::sketch_grid_step(tab));
     Some(fixed(constraint.place(raw, grid)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_on_edge_preserves_the_edge_direction_and_stays_within_its_ends() {
+        let [a, b] = [[0.5, -1.], [10.5, 4.]];
+        let (t, point) = grid_on_edge([a, b], [3.6, 0.55], 2.).unwrap();
+        assert_eq!((t, point), (0.35, [4., 0.75]));
+        assert_eq!(grid_on_edge([b, a], [3.6, 0.55], 2.), Some((0.65, point)));
+        assert_eq!(
+            grid_on_edge([[11., 1.], [11., 5.]], [11., 1.1], 5.),
+            Some((0., [11., 1.]))
+        );
+    }
 
     #[test]
     fn shift_preserves_an_off_grid_anchor_and_rounds_only_the_free_dimension() {
