@@ -5,7 +5,7 @@ pub type Point = [f64; 2];
 pub type Boundary = Vec<Vec<[String; 3]>>;
 
 mod line_edit;
-pub use line_edit::{LineEdit, LineEditMode};
+pub use line_edit::{LineEdit, LineEditMode, delete_lines};
 const EPS: f64 = 1e-7;
 
 pub(super) fn read_selection(arg: Tokens<'_>) -> Result<Option<(Range<usize>, Boundary)>, String> {
@@ -301,7 +301,6 @@ pub struct Topology {
     edges: Vec<Edge>,
     vertices: Vec<Point>,
     anchors: BTreeMap<String, usize>,
-    keys: Vec<String>,
     pieces: Vec<Piece>,
     faces: Vec<Vec<Vec<usize>>>,
     snaps: Vec<SnapSite>,
@@ -675,7 +674,6 @@ impl Topology {
             edges,
             vertices: vec![],
             anchors: BTreeMap::new(),
-            keys: vec![],
             pieces: vec![],
             faces: vec![],
             snaps: vec![],
@@ -851,14 +849,8 @@ impl Topology {
             .position(|&q| near(p, q))
             .unwrap_or_else(|| {
                 self.vertices.push(p);
-                self.keys.push(key.clone());
                 self.vertices.len() - 1
             });
-        // Prefer an actual curve endpoint over an incidental intersection.
-        let old = &self.keys[v];
-        if (key.contains('&'), &key) < (old.contains('&'), old) {
-            self.keys[v] = key.clone();
-        }
         self.anchors.insert(key, v);
         v
     }
@@ -1062,22 +1054,80 @@ impl Topology {
             {
                 spans[0].1 = spans.pop().unwrap().1;
             }
-            let mut refs: Vec<_> = spans
-                .into_iter()
-                .map(|(key, from, to, _)| {
-                    [
-                        self.edges[key].key.clone(),
-                        self.keys[from].clone(),
-                        self.keys[to].clone(),
-                    ]
-                })
-                .collect();
+            let mut refs = Vec::with_capacity(spans.len());
+            for (i, &(edge, from, to, _)) in spans.iter().enumerate() {
+                let key = &self.edges[edge].key;
+                let prev = &self.edges[spans[(i + spans.len() - 1) % spans.len()].0].key;
+                let next = &self.edges[spans[(i + 1) % spans.len()].0].key;
+                refs.push([
+                    key.clone(),
+                    self.boundary_anchor(from, prev, key)?,
+                    self.boundary_anchor(to, key, next)?,
+                ]);
+            }
             let start = refs.iter().enumerate().min_by_key(|(_, r)| *r).unwrap().0;
             refs.rotate_left(start);
             loops.push(refs);
         }
         loops.sort();
         Ok(loops)
+    }
+
+    fn boundary_anchor(&self, vertex: usize, a: &str, b: &str) -> Result<String, String> {
+        // Only the two curves bounding this corner may name it. An unrelated
+        // line snapped here must not become a dependency of the selected face.
+        let [a, b] = [a.min(b), a.max(b)];
+        for edge in [a, b] {
+            for end in [0, 1] {
+                let key = format!("{edge}@{end}");
+                if self.anchors.get(&key) == Some(&vertex) {
+                    return Ok(key);
+                }
+            }
+        }
+        let prefix = format!("{a}&{b}:");
+        self.anchors
+            .range(prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .find_map(|(key, &v)| (v == vertex).then(|| key.clone()))
+            .ok_or_else(|| "No stable junction for this sketch boundary".into())
+    }
+
+    fn resolve_anchor(&self, key: &str, a: &Edge, b: &Edge) -> Option<Point> {
+        let edge_name = |name: &str| {
+            name.rsplit_once('.')
+                .is_some_and(|(key, edge)| is_identifier(key) && is_identifier(edge))
+        };
+        let belongs = if let Some((edge, "0" | "1")) = key.rsplit_once('@') {
+            if !edge_name(edge) {
+                return None;
+            }
+            edge == a.key || edge == b.key
+        } else {
+            let (pair, ordinal) = key.split_once(':')?;
+            let (left, right) = pair.split_once('&')?;
+            let (index, count) = ordinal.split_once('/')?;
+            if !edge_name(left)
+                || !edge_name(right)
+                || index.parse::<usize>().ok()? >= count.parse::<usize>().ok()?
+            {
+                return None;
+            }
+            (left == a.key && right == b.key) || (left == b.key && right == a.key)
+        };
+        if belongs {
+            let p = self.vertices[*self.anchors.get(key)?];
+            a.curve.param(p)?;
+            b.curve.param(p)?;
+            return Some(p);
+        }
+        // Older files could record an incidental third curve's endpoint. Recover
+        // from the two saved boundary curves only when they have one junction.
+        let hits = intersections(&a.curve, &b.curve).ok()?;
+        match hits.as_slice() {
+            [p] => Some(*p),
+            _ => None,
+        }
     }
 
     pub(crate) fn straight_boundary(&self, spans: &[[String; 3]]) -> bool {
@@ -1099,15 +1149,24 @@ impl Topology {
             let mut sampled = Vec::new();
             let mut first = None;
             let mut last = None;
-            for (j, [edge, from, to]) in path.iter().enumerate() {
-                let curve = &self
-                    .edges
-                    .iter()
-                    .find(|e| !e.construction && e.key == *edge)
-                    .ok_or_else(missing)?
-                    .curve;
-                let a = self.vertices[*self.anchors.get(from).ok_or_else(missing)?];
-                let b = self.vertices[*self.anchors.get(to).ok_or_else(missing)?];
+            let curves = path
+                .iter()
+                .map(|[edge, _, _]| {
+                    self.edges
+                        .iter()
+                        .find(|e| !e.construction && e.key == *edge)
+                        .ok_or_else(missing)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for (j, [_, from, to]) in path.iter().enumerate() {
+                let current = curves[j];
+                let prev = curves[(j + curves.len() - 1) % curves.len()];
+                let next = curves[(j + 1) % curves.len()];
+                let curve = &current.curve;
+                let a = self
+                    .resolve_anchor(from, prev, current)
+                    .ok_or_else(missing)?;
+                let b = self.resolve_anchor(to, current, next).ok_or_else(missing)?;
                 if last.is_some_and(|p| !near(p, a)) || near(a, b) {
                     return Err(missing());
                 }
@@ -1400,6 +1459,96 @@ const profile = sketch({ drawings: {
             .result
             .unwrap();
         assert_eq!(open.outline[0].topology.as_ref().unwrap().faces().len(), 1);
+    }
+
+    #[test]
+    fn legacy_junction_is_not_guessed_when_two_intersections_fit() {
+        let topo = Topology::build(
+            vec![
+                Edge {
+                    key: "crown.arc".into(),
+                    curve: Curve::Arc {
+                        center: [0., 0.],
+                        radius: 2.,
+                        start: 0.,
+                        sweep: std::f64::consts::PI,
+                    },
+                    construction: false,
+                },
+                Edge {
+                    key: "probe.line".into(),
+                    curve: Curve::Line([-4., 0.], [4., 0.]),
+                    construction: false,
+                },
+            ],
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let [a, b] = topo.edges.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(topo.resolve_anchor("unused.line@0", a, b), None);
+        assert_eq!(
+            topo.resolve_anchor("crown.arc&probe.line:0/2", a, b),
+            Some([2., 0.])
+        );
+    }
+
+    #[test]
+    fn saved_boundary_uses_its_own_curves_not_a_line_snapped_to_the_corner() {
+        let source = |directions, extra: &str| {
+            format!(
+                "// scadence-model:1\nconst profile=sketch({{plane:plane({{origin:[0,0,0],directions:{directions}}}),drawings:{{{extra}left:line({{from:[0,0],to:[0,20]}}), diagonal:line({{from:[0,20],to:[20,0]}}), base:line({{from:[20,0],to:[0,0]}})}}}});\n"
+            )
+        };
+        let render = |source: &str| crate::render_model(source, None).result.unwrap();
+        for (directions, cutter) in [
+            ("XY_DIRECTIONS", "at:[3,3,-1],size:[3,3,7]"),
+            ("XZ_DIRECTIONS", "at:[3,-6,3],size:[3,7,3]"),
+            ("YZ_DIRECTIONS", "at:[-1,3,3],size:[7,3,3]"),
+        ] {
+            let normal = source(directions, "");
+            let with = source(directions, "aaa:line({from:[0,0],to:[-5,-5]}),");
+            let picked_boundary = |source: &str| {
+                let result = render(source);
+                let topo = result.outline[0].topology.as_ref().unwrap();
+                topo.boundary(&BTreeSet::from([picked(topo, [4., 4.])]))
+                    .unwrap()
+            };
+            let boundary = picked_boundary(&normal);
+            assert_eq!(picked_boundary(&with), boundary);
+            let mut legacy = boundary.clone();
+            for id in legacy.iter_mut().flatten().flat_map(|span| &mut span[1..]) {
+                if id == "base.line@1" {
+                    *id = "aaa.line@0".into();
+                }
+            }
+            assert_ne!(legacy, boundary);
+            let history = |source: &str, paths: &Boundary| {
+                format!(
+                    "{source}const prism=extrude({},{{distance:5}});\nconst cutter=box({{{cutter}}});\nconst drilled=subtract(prism,cutter);",
+                    selection_source("profile", paths)
+                )
+            };
+            let before = render(&history(&with, &legacy));
+            let after = render(&history(&normal, &legacy));
+            assert!(
+                before.step_issues.is_empty() && after.step_issues.is_empty(),
+                "{:?}",
+                after.step_issues
+            );
+            let mesh = |r: crate::Rendered| {
+                r.bodies
+                    .into_iter()
+                    .find(|(id, _)| id == "prism")
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(mesh(before).positions, mesh(after).positions);
+            let broken = normal.replace("from:[0,20]", "from:[1,20]");
+            let broken = render(&history(&broken, &legacy));
+            assert!(!broken.step_issues["prism"].blocked && broken.step_issues["drilled"].blocked);
+        }
     }
 
     #[test]

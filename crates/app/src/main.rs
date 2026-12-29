@@ -269,6 +269,10 @@ fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width
     let open = state.render_log_open;
     let status = if state.render.committed_busy() {
         "Rendering…"
+    } else if tab.preview.sketch_error.is_some() {
+        "Sketch preview failed"
+    } else if tab.preview.deferred_solids {
+        "Sketch updated · solids rebuild on exit"
     } else if tab.preview.failed {
         "Render failed"
     } else {
@@ -342,9 +346,15 @@ fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width
                 stick_bottom: false,
             })
             .child(
-                text(tab.preview.message.clone())
-                    .font(type_::BODY)
-                    .color(theme.text),
+                text(
+                    tab.preview
+                        .sketch_error
+                        .as_ref()
+                        .unwrap_or(&tab.preview.message)
+                        .clone(),
+                )
+                .font(type_::BODY)
+                .color(theme.text),
             );
         dock = dock.child(kit.elevate(panel, &kit.elevation.floating));
     }
@@ -405,6 +415,9 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
                                 if modeling::workspace::click(tab, [p.x, p.y], [p.w, p.h]) {
                                     files::sync_title(state, tx);
                                 }
+                            } else if modeling::boolean_tool::active(tab) {
+                                tx.focus("preview-surface", false);
+                                modeling::boolean_tool::click(tab, [p.x, p.y], [p.w, p.h]);
                             } else if modeling::sketch_faces::is_picking(tab) {
                                 modeling::sketch_faces::click(tab, [p.x, p.y], size);
                             } else if modeling::placement::active(tab) {
@@ -486,6 +499,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
             )
             .children(modeling::extrude::overlay(tab, kit, size))
             .children(modeling::edge_treatment::overlay(tab, kit, size))
+            .children(modeling::boolean_tool::overlay(tab, kit, size))
             .children(modeling::snapping::overlay(tab, kit, size))
             .children(modeling::workspace::plane_picker(tab, size))
             .children(modeling::workspace::hint(tab, kit))
@@ -525,6 +539,13 @@ fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         modeling::workspace::discard_draft(tab);
         files::sync_title(state, tx);
         return true;
+    }
+    if event.key == rune::Key::Enter
+        && tx.focused() == Some("preview-surface")
+        && !tx.key_repeat()
+        && modeling::boolean_tool::active(tab)
+    {
+        return modeling::boolean_tool::apply(state, tx);
     }
     if modeling::workspace::key(tab, event, tx) {
         files::sync_title(state, tx);

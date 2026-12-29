@@ -7,12 +7,12 @@ use std::time::Duration;
 use rune::Tx;
 use scadence_openscad::{
     Rendered, TrackedRender, TreatmentView, dependency_path, render_model_draft,
-    render_model_with_history, render_tracked,
+    render_model_sketches, render_model_with_history, render_tracked,
 };
 use scadence_viewport::Mesh;
 
 use crate::{
-    modeling::{edge_treatment, extrude},
+    modeling::{boolean_tool, edge_treatment, extrude, workspace},
     solid_mesh::Geometry,
     tabs::{RenderRevision, Tab, Tabs},
 };
@@ -33,6 +33,7 @@ pub struct Render {
 enum DraftJob {
     Extrude(u64),
     Edge(u64),
+    Boolean(u64),
 }
 
 impl DraftJob {
@@ -40,6 +41,7 @@ impl DraftJob {
         extrude::preview_token(tab)
             .map(Self::Extrude)
             .or_else(|| edge_treatment::preview_token(tab).map(Self::Edge))
+            .or_else(|| boolean_tool::preview_token(tab).map(Self::Boolean))
     }
     fn surface(self, tab: &Tab) -> Option<(&str, bool)> {
         match self {
@@ -47,18 +49,19 @@ impl DraftJob {
                 extrude::preview_body(tab).map(|id| (id, tab.model_ui.filleted_bodies.contains(id)))
             }
             Self::Edge(_) => edge_treatment::preview_body(tab),
+            Self::Boolean(_) => None,
         }
     }
 
-    fn publish(
-        self,
-        tab: &mut Tab,
-        result: Result<Rendered, String>,
-        geometry: Option<Arc<Geometry>>,
-    ) {
+    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>, solids: SolidTopology) {
         match self {
-            Self::Extrude(version) => extrude::publish(tab, version, result, geometry),
-            Self::Edge(version) => edge_treatment::publish(tab, version, result, geometry),
+            Self::Extrude(version) => {
+                extrude::publish(tab, version, result, solids.into_values().next())
+            }
+            Self::Edge(version) => {
+                edge_treatment::publish(tab, version, result, solids.into_values().next())
+            }
+            Self::Boolean(version) => boolean_tool::publish(tab, version, result, solids),
         }
     }
 }
@@ -87,6 +90,7 @@ impl DraftPacer {
 struct Job {
     revision: RenderRevision,
     draft: Option<DraftJob>,
+    sketch_only: bool,
     receiver: Receiver<(TrackedRender, RenderViews)>,
     saved_paths: BTreeSet<PathBuf>,
 }
@@ -142,6 +146,8 @@ pub struct PreviewResult {
     pub message: String,
     pub failed: bool,
     pub stale_bodies: bool,
+    pub deferred_solids: bool,
+    pub sketch_error: Option<String>,
     pub dependencies: BTreeSet<PathBuf>,
     pub outline: Vec<scadence_openscad::SketchOutline>,
     pub step_issues: std::collections::BTreeMap<String, scadence_openscad::StepIssue>,
@@ -181,6 +187,7 @@ impl Render {
             edge_treatment::refresh(tab);
         }
         let revision = tabs.revision();
+        let sketching = tabs.active().is_some_and(workspace::editing);
         let changed = self.observed != revision;
         if changed {
             self.due = revision.map(|(tab, (generation, _), _, _)| {
@@ -189,14 +196,27 @@ impl Render {
                         .is_some_and(|(previous, (previous_generation, _), _, _)| {
                             (previous, previous_generation) == (tab, generation)
                         });
-                now + if same_document { DEBOUNCE } else { 0.0 }
+                now + if same_document && !sketching {
+                    DEBOUNCE
+                } else {
+                    0.0
+                }
             });
             self.observed = revision;
+        }
+        if !sketching
+            && tabs.active().is_some_and(|tab| tab.preview.deferred_solids)
+            && !self.running.as_ref().is_some_and(|job| {
+                Some(job.revision) == revision && job.draft.is_none() && !job.sketch_only
+            })
+        {
+            self.due = Some(now);
         }
         let mut redraw = changed;
         if let Some(job) = &self.running {
             let requested = job.revision;
             let draft = job.draft;
+            let sketch_only = job.sketch_only;
             let (output, views) = match job.receiver.try_recv() {
                 Ok(output) => output,
                 Err(TryRecvError::Disconnected) => (
@@ -219,7 +239,7 @@ impl Render {
                 } else if let Some(tab) = tabs.active_mut()
                     && tab.render_revision() == requested
                 {
-                    version.publish(tab, output.result, views.solids.into_values().next());
+                    version.publish(tab, output.result, views.solids);
                 }
             } else if let Some(tab) = tabs.get_mut(requested.0)
                 && tab.render_revision() == requested
@@ -230,6 +250,9 @@ impl Render {
                     if revision == Some(requested) {
                         self.due = Some(now);
                     }
+                } else if sketch_only {
+                    tab.preview.dependencies.extend(output.dependencies);
+                    tab.preview.finish_sketches(requested, output.result);
                 } else {
                     if output.result.is_ok() {
                         tab.preview.dependencies = output.dependencies;
@@ -292,7 +315,12 @@ impl Render {
             tab.preview = PreviewResult::default();
             return;
         }
+        let mut boolean_ids = Vec::new();
         let source = match draft {
+            Some(DraftJob::Boolean(_)) => boolean_tool::candidate(tab).map(|(source, ids)| {
+                boolean_ids = ids;
+                source
+            }),
             Some(DraftJob::Extrude(_)) => extrude::candidate(tab),
             Some(DraftJob::Edge(_)) => edge_treatment::candidate(tab),
             None => Some(tab.document.edit.text.clone()),
@@ -300,6 +328,10 @@ impl Render {
         let Some(source) = source else {
             return;
         };
+        let sketch_only = model && draft.is_none() && workspace::editing(tab);
+        if sketch_only {
+            tab.preview.deferred_solids = true;
+        }
         let probe = if matches!(draft, Some(DraftJob::Extrude(_))) {
             extrude::overlap_probe(tab)
         } else {
@@ -309,6 +341,7 @@ impl Render {
             None => true,
             Some(DraftJob::Extrude(_)) => extrude::moving(tab),
             Some(DraftJob::Edge(_)) => edge_treatment::edited_binding(tab).is_some(),
+            Some(DraftJob::Boolean(_)) => false,
         };
         let path = tab.document.path().map(std::path::Path::to_owned);
         let overrides = tab.customize.overrides();
@@ -321,7 +354,9 @@ impl Render {
         match std::thread::Builder::new()
             .name("openrscad-render".into())
             .spawn(move || {
-                let mut output = if model && capture {
+                let mut output = if sketch_only {
+                    render_model_sketches(&source, path.as_deref())
+                } else if model && capture {
                     render_model_with_history(&source, path.as_deref())
                 } else if model {
                     render_model_draft(&source, path.as_deref(), probe.as_deref())
@@ -343,6 +378,7 @@ impl Render {
                                 .iter()
                                 .filter(|(id, _)| {
                                     draft.is_none()
+                                        || boolean_ids.contains(id)
                                         || draft_surface
                                             .as_ref()
                                             .is_some_and(|(target, _)| target == id)
@@ -359,6 +395,10 @@ impl Render {
                                             finished_cap_bodies.contains(id),
                                             treatments.get(id).map_or(&[], Vec::as_slice),
                                             rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
+                                            rendered
+                                                .sketch_walls
+                                                .get(id)
+                                                .map_or(&[], Vec::as_slice),
                                         )),
                                     )
                                 })
@@ -374,6 +414,7 @@ impl Render {
                 self.running = Some(Job {
                     revision,
                     draft,
+                    sketch_only,
                     receiver: receive,
                     saved_paths: BTreeSet::new(),
                 });
@@ -381,7 +422,10 @@ impl Render {
             }
             Err(error) => {
                 if let Some(version) = draft {
-                    version.publish(tab, Err(error.to_string()), None);
+                    version.publish(tab, Err(error.to_string()), SolidTopology::new());
+                } else if sketch_only {
+                    tab.preview
+                        .finish_sketches(revision, Err(error.to_string()));
                 } else {
                     tab.preview.finish(revision, Err(error.to_string()));
                 }
@@ -412,6 +456,7 @@ impl PreviewResult {
                     finished_caps.contains(id),
                     &[],
                     rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
+                    rendered.sketch_walls.get(id).map_or(&[], Vec::as_slice),
                 );
                 (id.clone(), Arc::new(geometry))
             })
@@ -419,7 +464,24 @@ impl PreviewResult {
         self.finish(revision, Ok(rendered));
     }
 
+    fn finish_sketches(&mut self, revision: RenderRevision, result: Result<Rendered, String>) {
+        match result {
+            Ok(rendered) => {
+                for sketch in &self.outline {
+                    self.step_issues.remove(&sketch.id);
+                }
+                self.step_issues.extend(rendered.step_issues);
+                self.outline = rendered.outline;
+                self.sketch_revision = Some(revision);
+                self.sketch_error = None;
+            }
+            Err(error) => self.sketch_error = Some(error),
+        }
+    }
+
     fn finish(&mut self, revision: RenderRevision, result: Result<Rendered, String>) {
+        self.deferred_solids = false;
+        self.sketch_error = None;
         self.failed = result.is_err();
         self.message = match result {
             Ok(Rendered {
@@ -537,6 +599,7 @@ mod tests {
             running: Some(Job {
                 revision: (1, (0, 0), 0, 0),
                 draft: Some(DraftJob::Edge(7)),
+                sketch_only: false,
                 receiver,
                 saved_paths: BTreeSet::new(),
             }),

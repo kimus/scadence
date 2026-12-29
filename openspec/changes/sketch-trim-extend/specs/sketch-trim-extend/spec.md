@@ -11,7 +11,7 @@ The active Sketch workspace SHALL offer Trim and Extend for standalone straight 
 
 ### Requirement: Trim at finite sketch crossings
 
-Trim SHALL remove the portion containing the pick, bounded by the nearest crossings or existing line endpoints. With two bounding interior crossings it SHALL leave both outer portions. It SHALL not remove a whole line when there are no interior crossings.
+Trim SHALL remove the portion containing the pick, bounded by the nearest crossings or existing line endpoints. With two bounding interior crossings it SHALL leave both outer portions. When there are no interior crossings, Trim SHALL preview and remove the entire line if the edit is otherwise safe.
 
 #### Scenario: Remove an overshoot at a rectangle boundary
 
@@ -36,10 +36,11 @@ Extend SHALL choose the nearer endpoint of the picked line and move it along the
 
 An edit SHALL retain unaffected source and metadata, store changed ends at exact coordinates, and SHALL NOT silently retarget dependent links or History boundaries. If safe preservation cannot be established, the tool SHALL explain the refusal and leave the source unchanged.
 
-#### Scenario: A split would redirect an existing link
+#### Scenario: A trim or deletion would redirect a snap link
 
-- **WHEN** a proposed Trim would change which point an existing interior edge-fraction link selects
-- **THEN** the edit is refused with a dependency explanation
+- **WHEN** an edit would move or remove an anchor used by a surviving line's snap link
+- **THEN** the surviving endpoint becomes a fixed coordinate at its pre-edit position in the same undoable edit
+- **AND** if the edit would change an existing extrusion boundary, it is refused with a dependency explanation
 
 #### Scenario: Extrude a cleaned-up profile
 

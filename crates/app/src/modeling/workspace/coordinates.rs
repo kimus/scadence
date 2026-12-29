@@ -18,7 +18,7 @@ impl Constraint {
                 moving: usize::from((raw[1] - anchor[1]).abs() > (raw[0] - anchor[0]).abs()),
             },
             Tool::Rectangle => Self::Square { center: anchor },
-            Tool::Edit(_) => Self::Free,
+            Tool::Select | Tool::Edit(_) => Self::Free,
         }
     }
 

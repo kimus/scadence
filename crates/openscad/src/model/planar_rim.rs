@@ -44,12 +44,8 @@ impl PlanarRim {
             .map(|edge| edge.map(|p| plane.local(p)))
             .collect();
         let path = &paths[rim];
-        covers(path, &segments, tolerance)
-            && segments.iter().all(|&[a, b]| {
-                [a, midpoint(a, b), b]
-                    .into_iter()
-                    .all(|p| on_path(path, p, tolerance))
-            })
+        let rim_segments: Vec<_> = edges(path).map(|(a, b)| [a, b]).collect();
+        covers(&rim_segments, &segments, tolerance) && covers(&segments, &rim_segments, tolerance)
     }
 }
 
@@ -126,30 +122,40 @@ fn area(path: &[face::Point]) -> f64 {
     edges(path).map(|(a, b)| cross(a, b)).sum()
 }
 
-fn on_segment(a: face::Point, b: face::Point, p: face::Point, tolerance: f64) -> bool {
-    let edge = sub(b, a);
-    let span = len(edge);
-    span > 0.
-        && cross(edge, sub(p, a)).abs() <= span * tolerance
-        && dot(sub(p, a), edge) >= -span * tolerance
-        && dot(sub(p, b), edge) <= span * tolerance
-}
-
-fn on_path(path: &[face::Point], p: face::Point, tolerance: f64) -> bool {
-    edges(path).any(|(a, b)| on_segment(a, b, p, tolerance))
-}
-
-fn midpoint(a: face::Point, b: face::Point) -> face::Point {
-    std::array::from_fn(|i| (a[i] + b[i]) * 0.5)
-}
-
-fn covers(path: &[face::Point], segments: &[[face::Point; 2]], tolerance: f64) -> bool {
-    edges(path).all(|(a, b)| {
-        [a, midpoint(a, b)].into_iter().all(|p| {
-            segments
-                .iter()
-                .any(|&[a, b]| on_segment(a, b, p, tolerance))
-        })
+// Compare complete intervals, not a few sampled points. Mesh tessellation may
+// subdivide an edge, but the union must cover it without gaps.
+fn covers(expected: &[[face::Point; 2]], segments: &[[face::Point; 2]], tolerance: f64) -> bool {
+    expected.iter().all(|&[a, b]| {
+        let d = sub(b, a);
+        let length = len(d);
+        if length == 0. {
+            return false;
+        }
+        let unit = [d[0] / length, d[1] / length];
+        let mut spans: Vec<_> = segments
+            .iter()
+            .filter_map(|&segment| {
+                let [p, q] = segment.map(|p| sub(p, a));
+                if cross(unit, p).abs() > tolerance || cross(unit, q).abs() > tolerance {
+                    return None;
+                }
+                let [p, q] = [dot(unit, p), dot(unit, q)];
+                let span = [p.min(q).max(0.), p.max(q).min(length)];
+                (span[0] <= span[1]).then_some(span)
+            })
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut covered = 0.;
+        for [start, end] in spans {
+            if start > covered + tolerance {
+                break;
+            }
+            covered = covered.max(end);
+            if covered >= length - tolerance {
+                return true;
+            }
+        }
+        false
     })
 }
 
@@ -191,7 +197,8 @@ fn upright_wall(
                 Some([points.next()?, points.next()?])
             })
             .collect();
-        if !covers(path, &segments, tolerance * 2.) {
+        let rim_segments: Vec<_> = edges(path).map(|(a, b)| [a, b]).collect();
+        if !covers(&rim_segments, &segments, tolerance * 2.) {
             return false;
         }
     }
@@ -338,4 +345,28 @@ fn loft(plane: SketchPlane, rings: &[(Vec<face::Point>, f64)]) -> String {
         .collect();
     let faces = rim::ring_faces(n, rings.len());
     format!("polyhedron(points={points:?}, faces={faces:?});")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_matches_a_subdivided_angled_chain_but_not_one_with_a_gap() {
+        let path = [
+            [[0., 0.], [8., 4.]],
+            [[8., 4.], [10., 0.]],
+            [[10., 0.], [0., 0.]],
+        ];
+        let split = [[[0., 0.], [2., 1.]], [[8., 4.], [2., 1.]], path[1], path[2]];
+        assert!(covers(&path, &split, 1e-6) && covers(&split, &path, 1e-6));
+        let gapped = [
+            [[0., 0.], [1., 0.5]],
+            [[3., 1.5], [8., 4.]],
+            path[1],
+            path[2],
+        ];
+        assert!(!covers(&path, &gapped, 1e-6));
+        assert!(covers(&gapped, &path, 1e-6));
+    }
 }

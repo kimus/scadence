@@ -10,6 +10,7 @@ pub enum LineEditMode {
 pub struct LineEdit {
     pub key: String,
     pub span: [Point; 2],
+    pub remove: bool,
     ends: [Option<Point>; 2],
     split_start: Option<Point>,
 }
@@ -57,7 +58,13 @@ impl Topology {
             LineEditMode::Trim => {
                 hits.retain(|(t, _)| *t > EPS && *t < length - EPS);
                 if hits.is_empty() {
-                    return Err("This line has no interior crossing to trim.".into());
+                    return Ok(Some(LineEdit {
+                        key: key.to_owned(),
+                        span: [*a, *b],
+                        remove: true,
+                        ends: [None, None],
+                        split_start: None,
+                    }));
                 }
                 let i = hits.partition_point(|(t, _)| *t < cursor);
                 if [i.checked_sub(1), Some(i)]
@@ -97,6 +104,7 @@ impl Topology {
         Ok(Some(LineEdit {
             key: key.to_owned(),
             span,
+            remove: false,
             ends,
             split_start,
         }))
@@ -130,6 +138,15 @@ impl LineEdit {
         sketch_id: &str,
         source: &str,
     ) -> Result<(Range<usize>, String, bool), String> {
+        if self.remove {
+            let (range, replacement) = delete_lines(
+                model,
+                sketch_id,
+                source,
+                &BTreeSet::from([self.key.clone()]),
+            )?;
+            return Ok((range, replacement, false));
+        }
         let sketch = model
             .sketch(sketch_id)
             .ok_or("Sketch is no longer available.")?;
@@ -146,54 +163,31 @@ impl LineEdit {
         else {
             return Err("Pick a standalone profile line.".into());
         };
-        if let Some(relation) = sketch.constraints.iter().find(|relation| {
-            relation.refs.iter().any(|reference| {
-                reference == &self.key
-                    || reference
-                        .split_once('.')
-                        .is_some_and(|(key, _)| key == self.key)
-            })
-        }) {
-            return Err(format!(
-                "Remove constraint {} before editing this line.",
-                relation.id
-            ));
-        }
+        require_unconstrained(sketch, &self.key)?;
         if self.split_start.is_some() && !matches!(sketch.container, Some((_, true))) {
             return Err(
                 "Splitting a line needs keyed drawings to keep existing references stable.".into(),
             );
         }
-        // Even a line outside a stored path could partition its region after an extension.
-        if let Some(feature) = model.features.iter().find(|step| {
-            matches!(&step.geometry, Geometry::Extrude { sketch, .. } if sketch == sketch_id)
-        }) {
-            return Err(format!("This sketch drives {}. Its History boundary may change.", feature.binding));
-        }
         let edge_name = format!("{}.line", self.key);
-        for (drawing, key) in sketch.drawings.iter().zip(&sketch.keys) {
-            let Drawing::Line { ends, .. } = drawing else {
-                continue;
-            };
-            for end in ends {
-                let unsafe_link = match end {
-                    LineEnd::OnEdge { edge, at } if *edge == edge_name => {
-                        match source[at.clone()].trim().parse::<f64>() {
-                            Ok(0.) => self.ends[0].is_some(),
-                            Ok(1.) => self.ends[1].is_some(),
-                            _ => true,
-                        }
+        let mut edits = fixed_links(
+            model,
+            sketch,
+            source,
+            |j| j == i,
+            |end| match end {
+                LineEnd::OnEdge { edge, at } if *edge == edge_name => {
+                    match source[at.clone()].trim().parse::<f64>() {
+                        Ok(0.) => self.ends[0].is_some(),
+                        Ok(1.) => self.ends[1].is_some(),
+                        _ => true,
                     }
-                    LineEnd::Intersection(edges) => edges.contains(&edge_name),
-                    _ => false,
-                };
-                if unsafe_link {
-                    return Err(format!(
-                        "{key} links to this line. Editing it would change that reference."
-                    ));
                 }
-            }
-        }
+                LineEnd::Intersection(edges) => edges.contains(&edge_name),
+                _ => false,
+            },
+        )?;
+        let detaches_links = !edits.is_empty();
         let replaces_link_or_expression = (0..2).any(|i| {
             if self.ends[i].is_none() {
                 return false;
@@ -226,8 +220,245 @@ impl LineEdit {
             let to = &source[end_spans[1].clone()];
             text.push_str(&format!(", {key}: line({{ from: {from}, to: {to} }})"));
         }
-        Ok((range, text, replaces_link_or_expression))
+        edits.push((range, text));
+        let (range, text) = combine_edits(source, edits);
+        preserve_extrusions(model, sketch, source, &range, &text)?;
+        Ok((range, text, replaces_link_or_expression || detaches_links))
     }
+}
+
+impl Topology {
+    pub fn sketch_line(&self, key: &str) -> Option<[Point; 2]> {
+        let edge = self
+            .edges
+            .iter()
+            .find(|e| e.key.strip_suffix(".line") == Some(key))?;
+        match edge.curve {
+            Curve::Line(a, b) => Some([a, b]),
+            _ => None,
+        }
+    }
+}
+
+fn combine_edits(source: &str, mut edits: Vec<(Range<usize>, String)>) -> (Range<usize>, String) {
+    edits.sort_by_key(|(span, _)| span.start);
+    let range = edits.first().unwrap().0.start..edits.last().unwrap().0.end;
+    let mut text = source[range.clone()].to_owned();
+    for (span, value) in edits.into_iter().rev() {
+        text.replace_range(span.start - range.start..span.end - range.start, &value);
+    }
+    (range, text)
+}
+
+fn sketch_geometry(model: &Model, sketch: &Sketch, source: &str) -> Result<SketchGeometry, String> {
+    let parameters = model.parameter_source(source);
+    geometry(sketch, source, |fields| {
+        crate::sketch_values(&parameters, fields, &crate::NullResolver, "")
+    })
+}
+
+fn require_unconstrained(sketch: &Sketch, key: &str) -> Result<(), String> {
+    if let Some(relation) = sketch.constraints.iter().find(|relation| {
+        relation.refs.iter().any(|reference| {
+            reference == key
+                || reference
+                    .split_once('.')
+                    .is_some_and(|(drawing, _)| drawing == key)
+        })
+    }) {
+        return Err(format!(
+            "Remove constraint {} before editing this line.",
+            relation.id
+        ));
+    }
+    Ok(())
+}
+
+// A directional snap is a source link. If its anchor goes away or moves during
+// an edit, keep the surviving line's endpoint exactly where it was.
+fn fixed_links(
+    model: &Model,
+    sketch: &Sketch,
+    source: &str,
+    skip: impl Fn(usize) -> bool,
+    affected: impl Fn(&LineEnd) -> bool,
+) -> Result<Vec<(Range<usize>, String)>, String> {
+    let mut links = Vec::new();
+    for (i, drawing) in sketch.drawings.iter().enumerate() {
+        if let Drawing::Line {
+            ends, end_spans, ..
+        } = drawing
+            && !skip(i)
+        {
+            for j in 0..2 {
+                if affected(&ends[j]) {
+                    require_unconstrained(sketch, &sketch.keys[i])?;
+                    links.push((i, j, end_spans[j].clone()));
+                }
+            }
+        }
+    }
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let before = sketch_geometry(model, sketch, source)?;
+    links
+        .into_iter()
+        .map(|(i, j, span)| {
+            let (_, points) = before
+                .outlines
+                .get(i)
+                .ok_or("Cannot locate the snapped line.")?;
+            let [x, y] = *points.get(j).ok_or("Cannot locate the snapped endpoint.")?;
+            Ok((span, format!("[{x},{y}]")))
+        })
+        .collect()
+}
+
+fn preserve_extrusions(
+    model: &Model,
+    sketch: &Sketch,
+    source: &str,
+    range: &Range<usize>,
+    text: &str,
+) -> Result<(), String> {
+    let mut uses = model
+        .features
+        .iter()
+        .filter_map(|step| match &step.geometry {
+            Geometry::Extrude {
+                sketch: id, face, ..
+            } if id == &sketch.item.id => Some((step, face)),
+            _ => None,
+        })
+        .peekable();
+    if uses.peek().is_none() && sketch.constraints.is_empty() {
+        return Ok(());
+    }
+    let mut candidate = source.to_owned();
+    candidate.replace_range(range.clone(), text);
+    let next = super::super::read(&candidate)?;
+    let changed = next
+        .sketch(&sketch.item.id)
+        .ok_or("The sketch still drives an extrusion.")?;
+    let after = sketch_geometry(&next, changed, &candidate)?;
+    if uses.peek().is_none() {
+        return Ok(());
+    }
+    let before = sketch_geometry(model, sketch, source)?;
+    for (step, face) in uses {
+        let paths = |g: &SketchGeometry, s: &Sketch| {
+            if let Some((_, boundary)) = face {
+                g.topology.as_ref().ok()?.resolve(boundary).ok()
+            } else {
+                Some(vec![g.outlines.get(s.single_profile()?)?.1.clone()])
+            }
+        };
+        let unchanged = paths(&before, sketch)
+            .zip(paths(&after, changed))
+            .is_some_and(|(a, b)| {
+                a.len() == b.len()
+                    && a.iter().zip(&b).all(|(a, b)| {
+                        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(*a, *b))
+                    })
+            });
+        if !unchanged {
+            return Err(format!(
+                "Editing these lines would change the boundary used by {}.",
+                step.binding
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_lines(
+    model: &Model,
+    sketch_id: &str,
+    source: &str,
+    selected: &BTreeSet<String>,
+) -> Result<(Range<usize>, String), String> {
+    let sketch = model
+        .sketch(sketch_id)
+        .ok_or("Sketch is no longer available.")?;
+    let removed = |i: usize| selected.contains(&sketch.keys[i]);
+    if selected.is_empty()
+        || selected.iter().any(|key| {
+            sketch
+                .keys
+                .iter()
+                .position(|k| k == key)
+                .is_none_or(|i| !matches!(sketch.drawings[i], Drawing::Line { .. }))
+        })
+    {
+        return Err("Select existing sketch lines to delete.".into());
+    }
+    for key in selected {
+        require_unconstrained(sketch, key)?;
+    }
+    let removed_edge = |edge: &str| {
+        edge.strip_suffix(".line")
+            .is_some_and(|key| selected.contains(key))
+    };
+    let fixed = fixed_links(model, sketch, source, removed, |end| match end {
+        LineEnd::OnEdge { edge, .. } => removed_edge(edge),
+        LineEnd::Intersection(edges) => edges.iter().any(|edge| removed_edge(edge)),
+        _ => false,
+    })?;
+    let (range, replacement) = if selected.len() == sketch.keys.len() {
+        model.deletion_edit(source, sketch.declaration.clone(), sketch_id)
+    } else {
+        let (range, keyed) = sketch
+            .container
+            .as_ref()
+            .ok_or("Missing sketch drawings.")?;
+        let tokens = super::super::lex(&source[range.clone()]).map_err(|e| e.to_string())?;
+        let last = (0..sketch.keys.len()).rfind(|i| !removed(*i)).unwrap();
+        let mut edits: Vec<_> = fixed
+            .into_iter()
+            .map(|(span, value)| (span.start - range.start..span.end - range.start, value))
+            .collect();
+        for (i, span) in sketch.drawing_spans.iter().enumerate() {
+            let start = span.start - range.start;
+            let end = span.end - range.start;
+            let token = tokens
+                .iter()
+                .position(|t| t.span.start == start)
+                .ok_or("Missing drawing token.")?;
+            if removed(i) {
+                let start = if *keyed {
+                    tokens[token - 2].span.start
+                } else {
+                    start
+                };
+                edits.push((start..end, String::new()));
+            } else if !keyed {
+                edits.push((start..start, format!("{}: ", sketch.keys[i])));
+            }
+            if (removed(i) || i == last)
+                && let Some(comma) = tokens.iter().find(|t| t.span.start >= end)
+                && &source[range.start + comma.span.start..range.start + comma.span.end] == ","
+            {
+                edits.push((comma.span.clone(), String::new()));
+            }
+        }
+        let mut text = source[range.clone()].to_owned();
+        edits.sort_by_key(|(span, _)| span.start);
+        for (span, value) in edits.into_iter().rev() {
+            text.replace_range(span, &value);
+        }
+        if !keyed {
+            let end = text.len();
+            text.replace_range(end - 1..end, "}");
+            text.replace_range(..1, "{");
+        }
+        (range.clone(), text)
+    };
+    preserve_extrusions(model, sketch, source, &range, &replacement)?;
+    let mut candidate = source.to_owned();
+    candidate.replace_range(range.clone(), &replacement);
+    super::super::read(&candidate)?;
+    Ok((range, replacement))
 }
 
 #[cfg(test)]
@@ -299,11 +530,9 @@ mod tests {
         assert_eq!(extend(3.5).unwrap().unwrap().span, [[4., 0.], [7., 0.]]);
         assert_eq!(extend(0.5).unwrap().unwrap().span, [[0., 0.], [-5., 0.]]);
         assert!(extend(2.).is_err());
-        assert!(
-            trim(&topology, 3.)
-                .unwrap_err()
-                .contains("no interior crossing")
-        );
+        let whole = trim(&topology, 3.).unwrap().unwrap();
+        assert!(whole.remove);
+        assert_eq!(whole.span, [[0., 0.], [4., 0.]]);
         let tangent = Curve::Arc {
             center: [4., 2.],
             radius: 2.,
@@ -319,24 +548,126 @@ mod tests {
     }
 
     #[test]
-    fn edits_guard_references_and_allow_links_on_the_untouched_end() {
+    fn trim_freezes_affected_links_and_keeps_links_on_the_untouched_end() {
         let fixture = |t| {
             source(&format!(
                 "edge: line({{ from: [0,0], to: [12,0] }}), crossing: line({{ from: [9,-4], to: [9,4] }}), dependent: line({{ from: {{ edge: \"edge.line\", t: {t} }}, to: [0,3] }})"
             ))
         };
         let edit = trim(&topology(&fixture(0.)), 11.).unwrap().unwrap();
-        for (t, allowed) in [(0., true), (0.25, false), (1., false)] {
-            let source = fixture(t);
-            let result = edit.source_edit(&read(&source).unwrap(), "profile", &source);
-            assert_eq!(result.is_ok(), allowed);
+        for (t, anchor) in [
+            (0., "{ edge: \"edge.line\", t: 0 }"),
+            (0.25, "[3,0]"),
+            (1., "[12,0]"),
+        ] {
+            let mut source = fixture(t);
+            let m = read(&source).unwrap();
+            let (range, value, _) = edit.source_edit(&m, "profile", &source).unwrap();
+            source.replace_range(range, &value);
+            assert!(
+                source.contains(&format!("dependent: line({{ from: {anchor},")),
+                "{source}"
+            );
+            assert_eq!(
+                topology(&source).sketch_line("dependent").unwrap()[0],
+                [12. * t, 0.]
+            );
         }
         let source = fixture(0.).replace(
             " } });",
             ", panel: rectangle({ at: [20,10], size: [10,10] }) } });",
         ) + "\nconst solid = extrude(profile, { distance: 4 });";
         let result = edit.source_edit(&read(&source).unwrap(), "profile", &source);
-        assert!(result.unwrap_err().contains("drives solid"));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn deleting_a_snapped_line_keeps_other_endpoints_in_place() {
+        let code = source(concat!(
+            "edge: line({ from:[0,0], to:[12,0] }), ",
+            "linked: line({ from:{ edge:\"edge.line\", t:1 }, to:[12,6] })"
+        ));
+        let m = read(&code).unwrap();
+        let selection = BTreeSet::from(["edge".into()]);
+        let (range, value) = delete_lines(&m, "profile", &code, &selection).unwrap();
+        let mut candidate = code.clone();
+        candidate.replace_range(range.clone(), &value);
+        let before = topology(&code);
+        assert_eq!(
+            topology(&candidate).sketch_line("linked"),
+            before.sketch_line("linked")
+        );
+        assert!(topology(&candidate).sketch_line("edge").is_none());
+        let trim = trim(&before, 5.).unwrap().unwrap();
+        assert!(trim.remove);
+        assert_eq!(
+            trim.source_edit(&m, "profile", &code).unwrap(),
+            (range, value, false)
+        );
+    }
+
+    #[test]
+    fn trims_a_line_through_an_extruded_slot_and_deletes_unused_lines() {
+        let slot = "slot_a: slot({ at:[0,0], width:4, length:12, angle:90 })";
+        let topo = topology(&source(slot));
+        let paths = topo
+            .boundary(&BTreeSet::from([topo.face_at([0., 0.]).unwrap()]))
+            .unwrap();
+        let code = source(&format!(
+            "{slot}, cross: line({{ from:[-10,0], to:[10,0] }}), spare: line({{ from:[-10,8], to:[10,8] }})"
+        )) + &format!(
+            "\nconst body = extrude({}, {{ distance:4 }});",
+            selection_source("profile", &paths)
+        );
+        let m = read(&code).unwrap();
+        let edit = trim(&topology(&code), 0.).unwrap().unwrap();
+        assert!(near(edit.span[0], [-2., 0.]) && near(edit.span[1], [2., 0.]));
+        let (range, value, _) = edit.source_edit(&m, "profile", &code).unwrap();
+        let mut trimmed = code.clone();
+        trimmed.replace_range(range, &value);
+        assert!(topology(&trimmed).sketch_line("line_1").is_some());
+
+        let lines = BTreeSet::from(["cross".into(), "spare".into()]);
+        let (range, value) = delete_lines(&m, "profile", &code, &lines).unwrap();
+        let mut deleted = code.clone();
+        deleted.replace_range(range, &value);
+        assert_eq!(
+            read(&deleted).unwrap().sketch("profile").unwrap().keys,
+            ["slot_a"]
+        );
+        let solid = |source| {
+            crate::render_model(source, None)
+                .result
+                .unwrap()
+                .mesh
+                .triangle_count()
+        };
+        assert!(solid(&code) > 0);
+        assert_eq!(solid(&code), solid(&trimmed));
+        assert_eq!(solid(&code), solid(&deleted));
+    }
+
+    #[test]
+    fn deletion_cannot_break_a_selected_extrusion_boundary() {
+        let code = source(concat!(
+            "edge: line({ from:[-6,0], to:[6,0] }), ",
+            "panel: rectangle({ at:[-4,-4], size:[8,8] })"
+        ));
+        let topology = topology(&code);
+        let face = topology.face_at([0., 2.]).unwrap();
+        let paths = topology.boundary(&BTreeSet::from([face])).unwrap();
+        let code = code
+            + &format!(
+                "\nconst body = extrude({}, {{ distance:4 }});",
+                selection_source("profile", &paths)
+            );
+        let result = delete_lines(
+            &read(&code).unwrap(),
+            "profile",
+            &code,
+            &BTreeSet::from(["edge".into()]),
+        );
+        assert!(result.unwrap_err().contains("boundary used by body"));
     }
 
     #[test]
@@ -352,5 +683,8 @@ mod tests {
         let edit = trim(&topology(&source), 11.).unwrap().unwrap();
         let result = edit.source_edit(&read(&source).unwrap(), "profile", &source);
         assert!(result.unwrap_err().contains("constraint anchor"));
+        let selected = BTreeSet::from(["edge".into()]);
+        let deletion = delete_lines(&read(&source).unwrap(), "profile", &source, &selected);
+        assert!(deletion.unwrap_err().contains("constraint anchor"));
     }
 }

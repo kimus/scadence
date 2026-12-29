@@ -49,6 +49,12 @@ fn project(p: vec3<f32>) -> vec4<f32> {
     return vec4(shade * base, 1.0);
 }
 
+@fragment fn fs_ghost(v: Vertex) -> @location(0) vec4<f32> {
+    let shade = 0.7 + 0.3 * abs(normalize(v.normal).z);
+    let alpha = 0.27;
+    return vec4(vec3(0.18, 0.72, 0.95) * shade * alpha, alpha);
+}
+
 struct SketchFill {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) level: u32,
