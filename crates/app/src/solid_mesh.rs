@@ -1,7 +1,10 @@
 //! View-only topology: weld for adjacency, keep the evaluated mesh unchanged.
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
-use scadence_openscad::model::{BoxEdge, BoxFace};
+use scadence_openscad::model::{BoxEdge, BoxFace, SketchWall};
 use scadence_viewport::Mesh;
 
 mod cylinders;
@@ -262,12 +265,13 @@ fn smooth_normals(
     adjacency: &BTreeMap<[usize; 2], Vec<usize>>,
     welded: &[usize],
     indices: &[u32],
+    creases: &BTreeSet<[usize; 2]>,
 ) -> Option<Vec<[[f32; 3]; 3]>> {
     let shallow = |a: usize, b: usize| dot(triangles[a].normal, triangles[b].normal) >= SMOOTH_COS;
-    if !adjacency
-        .values()
-        .any(|faces| matches!(faces.as_slice(), &[a, b] if planar[a] != planar[b] && shallow(a,b)))
-    {
+    if !adjacency.iter().any(|(edge, faces)| {
+        !creases.contains(edge)
+            && matches!(faces.as_slice(), &[a, b] if planar[a] != planar[b] && shallow(a,b))
+    }) {
         return None;
     }
     let mut parents: Vec<_> = (0..indices.len()).collect();
@@ -275,7 +279,7 @@ fn smooth_normals(
         let &[a, b] = faces.as_slice() else {
             continue;
         };
-        if !shallow(a, b) {
+        if !shallow(a, b) || creases.contains(&edge) {
             continue;
         }
         for vertex in edge {
@@ -323,6 +327,34 @@ fn smooth_normals(
     )
 }
 
+fn witnesses_crease(
+    edge: [Point; 2],
+    outward: [Point; 2],
+    segment: [Point; 2],
+    normals: [Point; 2],
+    tolerance: f64,
+) -> bool {
+    let aligned = |a, b| dot(a, b) > 1. - 1e-6;
+    if !(aligned(normals[0], outward[0]) && aligned(normals[1], outward[1])
+        || aligned(normals[0], outward[1]) && aligned(normals[1], outward[0]))
+    {
+        return false;
+    }
+    let [a, b] = edge;
+    let d = sub(b, a);
+    let len = dot(d, d).sqrt();
+    if len <= tolerance {
+        return false;
+    }
+    let axis = d.map(|x| x / len);
+    segment.into_iter().all(|p| {
+        let v = sub(p, a);
+        let t = dot(v, axis);
+        (-tolerance..=len + tolerance).contains(&t)
+            && (0..3).all(|i| (v[i] - axis[i] * t).abs() <= tolerance)
+    })
+}
+
 fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> bool {
     bounds.is_some_and(|b| {
         BoxFace::ALL.into_iter().any(|face| {
@@ -337,7 +369,7 @@ fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> b
 impl Geometry {
     #[cfg(test)]
     pub fn new(mesh: &Mesh, filleted_box: bool, finished_cap: bool) -> Self {
-        Self::with_treatments(mesh, filleted_box, finished_cap, &[], &[])
+        Self::with_treatments(mesh, filleted_box, finished_cap, &[], &[], &[])
     }
 
     pub fn with_treatments(
@@ -346,6 +378,7 @@ impl Geometry {
         finished_cap: bool,
         treatments: &[crate::render::TreatmentSurface],
         slots: &[scadence_openscad::model::MoveSlot],
+        walls: &[SketchWall],
     ) -> Self {
         let bounds = mesh
             .positions
@@ -399,8 +432,47 @@ impl Geometry {
         let planar: Vec<_> = (0..triangles.len())
             .map(|i| root(&mut parents, i))
             .collect();
-        let smooth_normals =
-            smooth_normals(&triangles, &planar, &adjacency, &vertices, &mesh.indices);
+        // A shallow angle alone cannot distinguish a real corner from faceting.
+        // Confirm shallow straight creases against both source-backed walls.
+        let shallow_corners: Vec<_> = walls
+            .iter()
+            .zip(walls.iter().cycle().skip(1))
+            .filter(|(a, b)| dot(a.normal, b.normal) >= SMOOTH_COS)
+            .map(|(a, b)| ([a.corners[1], a.corners[2]], [a.normal, b.normal]))
+            .collect();
+        let creases: BTreeSet<_> = if shallow_corners.is_empty() {
+            BTreeSet::new()
+        } else {
+            adjacency
+                .iter()
+                .filter_map(|(&edge, faces)| {
+                    let &[a, b] = faces.as_slice() else {
+                        return None;
+                    };
+                    let normals = [triangles[a].normal, triangles[b].normal];
+                    (planar[a] != planar[b]
+                        && dot(normals[0], normals[1]) >= SMOOTH_COS
+                        && shallow_corners.iter().any(|&(corner, outward)| {
+                            witnesses_crease(
+                                corner,
+                                outward,
+                                edge.map(|i| weld.points[i].map(f64::from)),
+                                normals,
+                                tolerance,
+                            )
+                        }))
+                    .then_some(edge)
+                })
+                .collect()
+        };
+        let smooth_normals = smooth_normals(
+            &triangles,
+            &planar,
+            &adjacency,
+            &vertices,
+            &mesh.indices,
+            &creases,
+        );
         let curved = cylinders::groups(
             &triangles,
             &planar,
@@ -415,8 +487,9 @@ impl Geometry {
         if filleted_box {
             let is_corner =
                 |i: usize| !curved[planar[i]] && !on_box_plane(triangles[i], bounds, tolerance);
-            for faces in adjacency.values() {
+            for (edge, faces) in &adjacency {
                 if let &[a, b] = faces.as_slice()
+                    && !creases.contains(edge)
                     && is_corner(a)
                     && is_corner(b)
                     && dot(triangles[a].normal, triangles[b].normal) >= SMOOTH_COS
@@ -541,7 +614,8 @@ impl Geometry {
                     if triangle_patch[a] == triangle_patch[b] {
                         continue;
                     }
-                    dot(triangles[a].normal, triangles[b].normal) < SMOOTH_COS
+                    creases.contains(&edge)
+                        || dot(triangles[a].normal, triangles[b].normal) < SMOOTH_COS
                 }
                 _ => true,
             };

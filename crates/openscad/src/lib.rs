@@ -17,7 +17,7 @@ use scadence_viewport::Mesh;
 
 const EVALUATION_BUDGET: u64 = 10_000_000;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Rendered {
     pub mesh: Mesh,
     pub diagnostics: String,
@@ -141,6 +141,27 @@ pub fn render_model_draft(source: &str, path: Option<&Path>, probe: Option<&str>
     render_model_impl(source, path, probe, false)
 }
 
+/// Evaluate sketch outlines and pick topology without building downstream solids.
+pub fn render_model_sketches(source: &str, path: Option<&Path>) -> TrackedRender {
+    tracked(path, |resolver, directory| {
+        let model = model::read(source)?;
+        let parameters = model.parameter_source(source);
+        let mut rendered = Rendered::default();
+        for sketch in &model.sketches {
+            let _ = evaluate_sketch(
+                &model,
+                sketch,
+                source,
+                &parameters,
+                resolver,
+                directory,
+                &mut rendered,
+            )?;
+        }
+        Ok(rendered)
+    })
+}
+
 /// Committed model preview with bounded geometry snapshots for viewport History editing.
 pub fn render_model_with_history(source: &str, path: Option<&Path>) -> TrackedRender {
     render_model_impl(source, path, None, true)
@@ -174,6 +195,99 @@ fn resolve_model(
         capture,
         export,
     )
+}
+
+fn evaluate_sketch(
+    model: &model::Model,
+    sketch: &model::Sketch,
+    source: &str,
+    parameters: &str,
+    resolver: &dyn FileResolver,
+    directory: &str,
+    rendered: &mut Rendered,
+) -> Result<Option<[f64; 4]>, String> {
+    let origin = sketch.world_translation(model, source);
+    let origin: [f64; 3] = sketch_values(
+        parameters,
+        &origin.each_ref().map(String::as_str),
+        resolver,
+        directory,
+    )?
+    .try_into()
+    .map_err(|_| "Invalid sketch origin")?;
+    let [x, y, _] = origin;
+    let plane = sketch.basis(origin);
+    let mut outline = SketchOutline {
+        id: sketch.item.id.clone(),
+        plane,
+        host: sketch
+            .attachment
+            .as_ref()
+            .and_then(|a| model.by_binding(&a.target))
+            .map(|f| f.body.id.clone()),
+        contours: vec![],
+        open_lines: vec![],
+        topology: None,
+        topology_error: None,
+        constraints: None,
+        locked_points: BTreeMap::new(),
+    };
+    let evaluated = match model::face::geometry(sketch, source, |fields| {
+        sketch_values(parameters, fields, resolver, directory)
+    }) {
+        Ok(geometry) => geometry,
+        Err(message) if !sketch.constraints.is_empty() => {
+            rendered.step_issues.insert(
+                outline.id.clone(),
+                StepIssue {
+                    blocked: false,
+                    message,
+                },
+            );
+            // Keep the plane available for repair without exposing invalid geometry.
+            rendered.outline.push(outline);
+            return Ok(None);
+        }
+        Err(message) => return Err(message),
+    };
+    let bounds = if sketch.attachment.is_none() {
+        sketch
+            .single_profile()
+            .and_then(|i| evaluated.outlines.get(i))
+            .and_then(|(closed, path)| (*closed).then_some(path))
+            .and_then(|path| model::face::rectangle_bounds(path, [x, y]))
+    } else {
+        None
+    };
+    outline.constraints = evaluated.constraints;
+    for (closed, path) in evaluated.outlines {
+        let line = path
+            .into_iter()
+            .map(|uv| plane.world(uv).map(|p| p as f32))
+            .collect();
+        if closed {
+            outline.contours.push(line);
+        } else {
+            outline.open_lines.push(line);
+        }
+    }
+    match evaluated.topology {
+        Ok(topology) => {
+            for relation in &sketch.constraints {
+                if relation.kind == model::sketch_constraints::Kind::Fixed
+                    && let [reference] = relation.refs.as_slice()
+                    && let [path] = topology.constraint_paths(reference).as_slice()
+                    && let [point] = path.as_slice()
+                {
+                    outline.locked_points.insert(reference.clone(), *point);
+                }
+            }
+            outline.topology = Some(topology);
+        }
+        Err(message) => outline.topology_error = Some(message),
+    }
+    rendered.outline.push(outline);
+    Ok(bounds)
 }
 
 fn evaluate_model(
@@ -215,74 +329,17 @@ fn evaluate_model(
         let parameters = model.parameter_source(source);
         let mut rectangular_sketches = BTreeMap::new();
         for sketch in &model.sketches {
-            let origin = sketch.world_translation(&model, source);
-            let origin: [f64; 3] = sketch_values(
+            if let Some(bounds) = evaluate_sketch(
+                &model,
+                sketch,
+                source,
                 &parameters,
-                &origin.each_ref().map(String::as_str),
                 resolver,
                 directory,
-            )?
-            .try_into()
-            .map_err(|_| "Invalid sketch origin")?;
-            let [x, y, _] = origin;
-            let plane = sketch.basis(origin);
-            let mut outline = SketchOutline {
-                id: sketch.item.id.clone(),
-                plane,
-                host: sketch
-                    .attachment
-                    .as_ref()
-                    .and_then(|a| model.by_binding(&a.target))
-                    .map(|f| f.body.id.clone()),
-                contours: vec![],
-                open_lines: vec![],
-                topology: None,
-                topology_error: None,
-                constraints: None,
-            };
-            let evaluated = match model::face::geometry(sketch, source, |fields| {
-                sketch_values(&parameters, fields, resolver, directory)
-            }) {
-                Ok(geometry) => geometry,
-                Err(message) if !sketch.constraints.is_empty() => {
-                    solid.step_issues.insert(
-                        sketch.item.id.clone(),
-                        StepIssue {
-                            blocked: false,
-                            message,
-                        },
-                    );
-                    // Keep the plane available for repair without exposing invalid geometry.
-                    solid.outline.push(outline);
-                    continue;
-                }
-                Err(message) => return Err(message),
-            };
-            if sketch.attachment.is_none()
-                && let Some((true, path)) = sketch
-                    .single_profile()
-                    .and_then(|i| evaluated.outlines.get(i))
-                && let Some(bounds) = model::face::rectangle_bounds(path, [x, y])
-            {
+                &mut solid,
+            )? {
                 rectangular_sketches.insert(sketch.item.id.as_str(), bounds);
             }
-            outline.constraints = evaluated.constraints;
-            for (closed, path) in evaluated.outlines {
-                let line = path
-                    .into_iter()
-                    .map(|uv| plane.world(uv).map(|p| p as f32))
-                    .collect();
-                if closed {
-                    outline.contours.push(line);
-                } else {
-                    outline.open_lines.push(line);
-                }
-            }
-            match evaluated.topology {
-                Ok(topology) => outline.topology = Some(topology),
-                Err(message) => outline.topology_error = Some(message),
-            }
-            solid.outline.push(outline);
         }
         let mut profiles = model::ResolvedProfiles::default();
         let seam_targets: BTreeSet<_> = model
@@ -1093,7 +1150,8 @@ fn mesh_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
     )
 }
 
-fn mesh_volume(mesh: &Mesh) -> f64 {
+/// Geometric volume estimated from the triangles of a closed mesh.
+pub fn mesh_volume(mesh: &Mesh) -> f64 {
     let Some(origin) = mesh.positions.first() else {
         return 0.;
     };
@@ -1126,6 +1184,7 @@ pub struct SketchOutline {
     pub topology: Option<model::face::Topology>,
     pub topology_error: Option<String>,
     pub constraints: Option<model::sketch_constraints::Report>,
+    pub locked_points: BTreeMap<String, model::face::Point>,
 }
 
 #[derive(Debug)]

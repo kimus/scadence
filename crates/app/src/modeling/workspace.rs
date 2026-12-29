@@ -9,6 +9,7 @@ mod coordinates;
 mod guides;
 mod line_edit;
 
+pub use constraints::markers as constraint_markers;
 pub use guides::poll as poll_guides;
 
 #[derive(Default)]
@@ -40,10 +41,12 @@ pub(super) struct Sketching {
     constraints: constraints::Controls,
     guides: guides::Guides,
     line_edit: Option<Result<line_edit::Preview, String>>,
+    selected_lines: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
+    Select,
     Line,
     FreeLine,
     Rectangle,
@@ -75,7 +78,8 @@ impl Sketching {
         self.arc_start = None;
         self.guides = Default::default();
         let line_edit = self.line_edit.take().is_some();
-        self.start.take().is_some() || line_edit
+        let selected = !std::mem::take(&mut self.selected_lines).is_empty();
+        self.start.take().is_some() || line_edit || selected
     }
 
     fn preview_dimensions(&self) -> [f64; 2] {
@@ -148,6 +152,7 @@ pub fn editing(tab: &Tab) -> bool {
 
 pub fn cursor(tab: &Tab) -> rune::Cursor {
     match current(tab) {
+        Some(s) if s.tool == Some(Tool::Select) => rune::Cursor::Default,
         Some(s) if s.hover.is_some() => rune::Cursor::Hidden,
         Some(s) if s.tool.is_some() => rune::Cursor::Crosshair,
         _ => rune::Cursor::Default,
@@ -206,7 +211,7 @@ fn begin(
         id,
         plane,
         attachment,
-        tool: None,
+        tool: Some(Tool::Select),
         start: None,
         slot_axis: None,
         arc_start: None,
@@ -217,6 +222,7 @@ fn begin(
         constraints: Default::default(),
         guides: Default::default(),
         line_edit: None,
+        selected_lines: Default::default(),
     }));
     crate::preview::face_plane(tab, is_existing, attached, plane);
     solid_selection::clear(tab);
@@ -259,6 +265,7 @@ pub(crate) fn replay_sketch(
         constraints: Default::default(),
         guides: Default::default(),
         line_edit: None,
+        selected_lines: Default::default(),
     }));
     crate::preview::face_plane(tab, true, true, plane);
 }
@@ -414,6 +421,12 @@ pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
+        Key::Delete | Key::Backspace
+            if current(tab).is_some_and(|s| !s.selected_lines.is_empty()) =>
+        {
+            line_edit::delete(tab)
+        }
+        Key::Text(s) if s.eq_ignore_ascii_case("v") => arm(tab, Tool::Select, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("l") => arm(tab, Tool::Line, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("r") => arm(tab, Tool::Rectangle, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("s") => arm(tab, Tool::Slot, tx),
@@ -478,6 +491,13 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                         .key("sketch-active-plane"),
                 );
             for (tool, label, shortcut, glyph, key) in [
+                (
+                    Tool::Select,
+                    "Select",
+                    Some("V"),
+                    Glyph::Line,
+                    "model-sketch-select",
+                ),
                 (
                     Tool::Line,
                     "Line",
@@ -641,7 +661,10 @@ fn exit_button(
 pub fn hover(tab: &mut Tab, screen: [f32; 2], size: [f32; 2], tx: &mut Tx) {
     let guides = tab.model_ui.guides_on;
     if let Some(s) = current_mut(tab) {
-        if guides && s.tool.is_some_and(|tool| !matches!(tool, Tool::Edit(_))) {
+        if guides
+            && s.tool
+                .is_some_and(|tool| !matches!(tool, Tool::Select | Tool::Edit(_)))
+        {
             s.guides.moved();
             tx.wake_after(std::time::Duration::ZERO);
         }
@@ -661,6 +684,9 @@ pub fn camera_moved(tab: &mut Tab, pointer: Option<([f32; 2], [f32; 2])>) {
 }
 
 pub fn refresh_pointer(tab: &mut Tab) {
+    if current(tab).is_some_and(|s| s.tool == Some(Tool::Select)) {
+        return;
+    }
     if let Some(s) = current(tab)
         && let Some(Tool::Edit(mode)) = s.tool
     {
@@ -712,6 +738,10 @@ pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
     let s = current_mut(tab).unwrap();
     if matches!(s.tool, Some(Tool::Edit(_))) {
         return line_edit::commit(tab);
+    }
+    if s.tool == Some(Tool::Select) {
+        line_edit::select(tab, screen, size);
+        return false;
     }
     let Some(start) = s.start.as_ref() else {
         s.start = s.hover.take();
@@ -813,7 +843,7 @@ fn commit(tab: &mut Tab) -> bool {
                 ),
             )
         }
-        Some(Tool::Edit(_)) | None => return false,
+        Some(Tool::Select | Tool::Edit(_)) | None => return false,
     };
     let id = s.id.clone();
     let orientation = s.plane.orientation;
@@ -1049,6 +1079,13 @@ pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
         Workspace::Planes { .. } => "Select a plane to start sketching.",
         Workspace::Attached { .. } => "Choose a sketch on this face.",
         Workspace::Sketch(s) => match (s.tool?, s.start.is_some()) {
+            (Tool::Select, _) => match &s.line_edit {
+                Some(Err(message)) => message,
+                _ if !s.selected_lines.is_empty() => {
+                    "Shift-click to change selection. Delete to remove selected lines."
+                }
+                _ => "Click a line to select it.",
+            },
             (Tool::Edit(mode), _) => line_edit::hint(tab, s, mode),
             (Tool::Line | Tool::FreeLine, false) => "Click the start point.",
             (Tool::Line | Tool::FreeLine, true) => "Click the end point.",
@@ -1182,6 +1219,23 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection, size: [
     }
     let orange = sketch_faces::HIGHLIGHT_INK;
     shape = constraints::paint(tab, s, shape, projection, orange);
+    if let Some(topology) =
+        s.id.as_deref()
+            .and_then(|id| sketch_faces::outline(tab, id))
+            .and_then(|o| o.topology.as_ref())
+    {
+        for points in s
+            .selected_lines
+            .iter()
+            .filter_map(|key| topology.sketch_line(key))
+        {
+            shape = shape.stroke(
+                points.map(|p| projection.screen(s.plane.world(p))).to_vec(),
+                3.,
+                orange,
+            );
+        }
+    }
     if let Some(start) = &s.start {
         let [x, y] = projection.screen(start.world);
         shape = shape

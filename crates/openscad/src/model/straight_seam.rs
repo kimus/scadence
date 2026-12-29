@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use scadence_viewport::Mesh;
 
 use super::*;
@@ -264,16 +262,16 @@ impl StraightSeam {
             return false;
         }
         let planes = |p: Point| self.inward.map(|n| dot(n, sub(p, a)).abs() <= tolerance);
-        let mut edges = BTreeMap::<[[u32; 3]; 2], ([f64; 2], u8)>::new();
+        let mut spans = [Vec::new(), Vec::new()];
         for ids in mesh.indices.as_chunks::<3>().0 {
             let vertices = ids.map(|i| mesh.positions[i as usize]);
             let points = vertices.map(|p| p.map(f64::from));
             let hit = points.map(planes);
             let normal = cross(sub(points[1], points[0]), sub(points[2], points[0]));
-            let flag = if hit.iter().all(|p| p[0]) && dot(normal, self.inward[0]) < 0. {
-                1
+            let side = if hit.iter().all(|p| p[0]) && dot(normal, self.inward[0]) < 0. {
+                0
             } else if hit.iter().all(|p| p[1]) && dot(normal, self.inward[1]) < 0. {
-                2
+                1
             } else {
                 continue;
             };
@@ -286,42 +284,55 @@ impl StraightSeam {
                 if (t[0] - t[1]).abs() <= tolerance {
                     continue;
                 }
-                let mut key =
-                    [i, j].map(|k| vertices[k].map(|v| if v == 0. { 0 } else { v.to_bits() }));
-                key.sort_unstable();
-                edges
-                    .entry(key)
-                    .or_insert(([t[0].min(t[1]), t[0].max(t[1])], 0))
-                    .1 |= flag;
+                spans[side].push([t[0].min(t[1]), t[0].max(t[1])]);
             }
         }
-        let mut shared: Vec<_> = edges
-            .into_values()
-            .filter_map(|(range, faces)| (faces == 3).then_some(range))
-            .collect();
-        shared.sort_by(|x, y| x[0].total_cmp(&y[0]));
-        let (Some(first), Some(last)) = (shared.first(), shared.last()) else {
+        // The two faces may subdivide the shared edge differently. Match the
+        // actual interval each face covers rather than matching vertex pairs.
+        let [left, right] = spans.map(|spans| joined(spans, tolerance));
+        let mut shared = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while let (Some(a), Some(b)) = (left.get(i), right.get(j)) {
+            let [start, end] = [a[0].max(b[0]), a[1].min(b[1])];
+            if end - start > tolerance {
+                shared.push([start, end]);
+            }
+            if a[1] < b[1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        let [[start, end]] = shared.as_slice() else {
             return false;
         };
-        if !shared
-            .windows(2)
-            .all(|p| (p[0][1] - p[1][0]).abs() <= tolerance)
-        {
-            return false;
-        }
         if self.cut_ends.is_none() {
-            return first[0].abs() <= tolerance && (last[1] - length).abs() <= tolerance;
+            return start.abs() <= tolerance && (*end - length).abs() <= tolerance;
         }
-        // A top/bottom treatment can trim a vertical corner. Require a single
+        // A cap treatment can trim a vertical corner. Require a single
         // surviving run on the original pair of walls, not an arbitrary fragment.
-        if first[0] < -tolerance || last[1] > length + tolerance || last[1] - first[0] <= tolerance
-        {
+        if *start < -tolerance || *end > length + tolerance {
             return false;
         }
-        self.ends = [first[0], last[1]]
-            .map(|t| std::array::from_fn(|i| a[i] + t.clamp(0., length) * axis[i]));
+        self.ends =
+            [*start, *end].map(|t| std::array::from_fn(|i| a[i] + t.clamp(0., length) * axis[i]));
         true
     }
+}
+
+fn joined(mut spans: Vec<[f64; 2]>, tolerance: f64) -> Vec<[f64; 2]> {
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut runs: Vec<[f64; 2]> = Vec::new();
+    for [start, end] in spans {
+        if let Some(last) = runs.last_mut()
+            && start <= last[1] + tolerance
+        {
+            last[1] = last[1].max(end);
+        } else {
+            runs.push([start, end]);
+        }
+    }
+    runs
 }
 
 pub(super) fn emit(
@@ -381,4 +392,34 @@ fn cutter(seam: &StraightSeam, distance: f64, kind: EdgeTreatment) -> String {
         }
     }
     format!("polyhedron(points={points:?}, faces={faces:?});")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_edge_survives_asymmetric_tessellation_but_not_a_real_gap() {
+        let mesh = |right: f32, left: f32| Mesh {
+            positions: vec![
+                [0., 0., 0.],
+                [8., 0., 0.],
+                [0., 0., 2.],
+                [0., 2., 0.],
+                [right, 0., 0.],
+                [left, 0., 0.],
+            ],
+            indices: vec![0, 1, 2, 0, 3, 4, 5, 3, 1],
+            ..Mesh::default()
+        };
+        let mut seam = StraightSeam {
+            reference: SeamRef::BoxSide(BoxFace::Top),
+            ends: [[0., 0., 0.], [8., 0., 0.]],
+            inward: [[0., 1., 0.], [0., 0., 1.]],
+            cut_ends: None,
+            limit: 1.,
+        };
+        assert!(seam.resolve_on_mesh(&mesh(4., 4.)));
+        assert!(!seam.resolve_on_mesh(&mesh(2., 6.)));
+    }
 }

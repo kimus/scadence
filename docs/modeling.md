@@ -84,7 +84,16 @@ by default. `keepTargetId: true` retains the negative side’s original body ID;
 `"positive"` retains it on the other side. If the plane misses, the previous
 preview stays visible and is marked stale.
 
-To cut a pocket, select a body, choose **Subtract**, then pick a solid cutter.
+To cut a pocket, open **Subtract**. Pick the body to keep (**+**) and one or
+more cutters (**−**) directly in the viewport or from the tool's body list.
+With several bodies selected, the largest by volume starts as the **+** target
+and the others as **−**. A single selected body starts as the target with no
+cutters. Click a body to add it, then click its **+** or **−** badge to switch
+roles. Each **+** target is cut by all **−** cutters. The **×** beside a body in
+the tool list removes it from the operation. With **Keep Removed** off,
+cutters are transparent in the preview. Click **Apply Subtract** to save the
+cut, or press **Esc** to cancel. **Intersect** uses the same roles and preview;
+it keeps only the volume shared by the target and the selected bodies.
 Turn on **Keep Removed** to retain the cut-out material as its own body; the
 cutter stays unchanged. See [the pocket example](../examples/subtract-pocket.scadence).
 **Intersect** keeps the overlap instead; **Keep Removed** retains the part of
@@ -100,8 +109,9 @@ extrude it, select the solid cutter, and open **Linear Pattern**. Set X and Y
 counts and spacing for one set of rows, repeat with an offset slot for the
 staggered rows, then **Subtract** both patterns from the panel.
 Count includes the seed; a count of one leaves that axis unchanged.
-`python3 -B scripts/check-pegboard-ui.py` exercises this workflow and saves
-the generated model and screenshot under `target/pegboard-ui/`.
+On macOS, `cargo test --locked -p scadence --test headless_ui pegboard_from_blank_document`
+exercises this workflow. See [the development guide](development.md#check-file-opening-and-build-movie-export)
+to save the generated model, screenshot, and UI recording.
 With Code closed, open **Parameters** and change **Slots per row** from 5 to 6
 to grow the board from 200 to 240 mm wide and from 50 to 60 through-slots.
 Type a value and press Return or leave the field to commit; Escape discards
@@ -120,9 +130,11 @@ simplified example, not a migration of the detailed OpenSCAD model.
 **Snap** (the magnet in the viewport toolbar) starts on for each model tab.
 In Sketch mode, the active sketch shows hollow rings for endpoints and corners,
 purple squares for edge midpoints, blue dots for centers, crosses for
-intersections, and a green mark for the local origin. These markers disappear
+intersections, and a gray diamond for the local origin. These markers disappear
 when you exit sketching.
 When drawing a **Line**, hover a marker to see its type, then click to snap.
+With **Grid** on, sliding along a straight edge snaps to grid lines without
+leaving the edge. On a slope, the grid steps follow the edge’s dominant axis.
 Linked points follow their source geometry; a crossing marked **Intersection
 (fixed)** is stored as a coordinate because its edge pair crosses more than
 once.
@@ -150,17 +162,29 @@ toolbar. Hover the part of a line you want to trim, or hover near the end you
 want to extend. The viewport highlights what will be removed or added. Click
 to make the edit; each click is one undo step. **Esc** clears the preview.
 
-Trim cuts at real crossings. Clicking between two crossings removes the middle
-and leaves both outer pieces. Extend stops at the first real boundary forward
+Trim cuts at real crossings. Click the span beside a crossing, not the crossing
+itself. Clicking between two crossings removes the middle and leaves both outer
+pieces. Trim removes the whole line if there are no interior crossings.
+Extend stops at the first real boundary forward
 from the chosen end. Both tools edit standalone straight lines. Rectangles and
 slots can stop an edit, but stay intact. Temporary guides and construction
 lines are not boundaries.
 
 Changed endpoints are saved as exact coordinates and do not follow the boundary
-if it moves later. Scadence warns before replacing an endpoint expression or
-link, and refuses edits that could redirect existing links or change a sketch
-already used by an extrusion. Remove any constraint on the line before using
-Trim or Extend on it.
+if it moves later. If an edit would move or remove another line's snap anchor,
+its endpoint stays where it is and becomes a fixed coordinate. A line crossing
+an extruded slot can still be trimmed if the edit leaves the extrusion's saved
+boundary unchanged. Remove any saved constraint on a line before trimming,
+extending, or deleting it.
+
+Use **Select** (**V**) to click a sketch line. **Shift-click** to add or remove
+lines from the selection, then press **Delete** or **Backspace** to remove them
+in one undoable edit. Other lines keep their positions if a snap link is removed.
+Lines that define an extrusion boundary still cannot be deleted.
+
+While editing a sketch, the viewport updates the curves and snap points without
+rebuilding downstream solids. Existing bodies keep their last preview until
+you leave Sketch.
 
 ## Constrained sketches
 
@@ -173,8 +197,11 @@ end), then choose **Constraints**. Click a point or curve and Shift-click to
 select a second one. The available relations depend on that selection. Driving
 lengths, horizontal and vertical offsets, and radii can use a model parameter or
 an expression. A constraint row highlights its geometry; a driving row can be
-edited, and any row can be removed. Free Line saves numeric endpoints rather
-than directional snap links; snapping alone does not save a solver relation.
+edited, and any row can be removed. Explicitly locked points have a green dot;
+the sketch origin is a gray diamond. Click a green dot in Select or Constraints
+to see its lock icon and **Unlock** it without
+removing other relations. Free Line saves numeric endpoints rather than
+directional snap links; snapping alone does not save a solver relation.
 
 The first set covers fixed points, coincidence, horizontal/vertical,
 parallel/perpendicular, concentricity, equal lengths or radii, and line-to-arc
@@ -207,7 +234,10 @@ orbiting, and panning leave the draft open.
 sketch's plane (world XY when no sketch is selected). Picking a point doesn't
 rotate the view, and canceling a draft leaves the source unchanged.
 
-Extrude selections follow sketch dimensions. If a boundary is removed, History
+Extrude selections follow sketch dimensions and refer to the curves that form
+each saved loop, not other lines that happen to snap to its corners. A saved
+profile can survive a removed snap-only line if its actual boundary still
+resolves uniquely. If a boundary is removed, History
 offers **Reselect Face** on the affected Extrude; the sketch and independent
 bodies stay editable.
 

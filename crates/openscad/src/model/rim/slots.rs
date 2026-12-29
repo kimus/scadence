@@ -285,8 +285,17 @@ pub(crate) fn instances(
                     .map(|v| [v[0], v[1], v[2], v[3], 0., v[4], 0.])
             }
             Some(Geometry::Extrude {
-                sketch, distance, ..
-            }) => slot_profile(model, source, sketch, distance, &mut evaluate),
+                sketch,
+                distance,
+                face,
+            }) => slot_profile(
+                model,
+                source,
+                sketch,
+                distance,
+                face.as_ref().map(|(_, boundary)| boundary),
+                &mut evaluate,
+            ),
             _ => None,
         };
         let Some([x, y, z, depth, half, radius, angle]) = values else {
@@ -406,19 +415,7 @@ pub(crate) fn sketch_openings(
             if !interior || spans.len() != 4 {
                 return None;
             }
-            let (key, _) = spans[0][0].rsplit_once('.')?;
-            let edges = spans
-                .iter()
-                .map(|span| span[0].rsplit_once('.'))
-                .collect::<Option<BTreeSet<_>>>()?;
-            if edges
-                != ["end", "lower", "start", "upper"]
-                    .into_iter()
-                    .map(|name| (key, name))
-                    .collect()
-            {
-                return None;
-            }
+            let key = slot_key(spans)?;
             let Drawing::Slot { fields } =
                 &sketch.drawings[sketch.keys.iter().position(|k| k == key)?]
             else {
@@ -451,17 +448,39 @@ pub(crate) fn sketch_openings(
         .collect()
 }
 
+fn slot_key(spans: &[[String; 3]]) -> Option<&str> {
+    let (key, _) = spans.first()?[0].rsplit_once('.')?;
+    let edges: BTreeSet<_> = spans
+        .iter()
+        .map(|span| span[0].rsplit_once('.'))
+        .collect::<Option<_>>()?;
+    (edges == BTreeSet::from(["end", "lower", "start", "upper"].map(|edge| (key, edge))))
+        .then_some(key)
+}
+
 fn slot_profile(
     model: &Model,
     source: &str,
     sketch: &str,
     distance: &Range<usize>,
+    boundary: Option<&face::Boundary>,
     evaluate: &mut impl FnMut(&[&str]) -> Option<Vec<f64>>,
 ) -> Option<[f64; 7]> {
     let sketch = model
         .sketch(sketch)
         .filter(|s| s.orientation == WorldPlane::Xy && s.attachment.is_none())?;
-    let [Drawing::Slot { fields }] = sketch.drawings.as_slice() else {
+    let index = if let Some(boundary) = boundary {
+        // The already-resolved extrusion must be one closed loop on a single slot.
+        // Extra drawings in the sketch do not participate in this cutter.
+        let [spans] = boundary.as_slice() else {
+            return None;
+        };
+        let key = slot_key(spans)?;
+        sketch.keys.iter().position(|k| k == key)?
+    } else {
+        sketch.single_profile()?
+    };
+    let Drawing::Slot { fields } = &sketch.drawings[index] else {
         return None;
     };
     let v = evaluate(&fields.each_ref().map(|r| &source[r.clone()]))?;

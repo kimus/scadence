@@ -57,6 +57,14 @@ impl Selection {
         })
     }
 
+    pub(super) fn has_multiple_bodies(&self) -> bool {
+        self.bodies.len() > 1
+            && self.sketch.is_none()
+            && self.faces.is_empty()
+            && self.edges.is_empty()
+            && self.regions.is_empty()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.sketch.is_none()
             && self.bodies.is_empty()
@@ -235,6 +243,7 @@ fn current(tab: &Tab) -> bool {
     tab.document.is_model()
         && tab.preview.sketch_revision == Some(tab.render_revision())
         && !tab.preview.failed
+        && !tab.preview.deferred_solids
 }
 
 pub fn idle(tab: &Tab) -> bool {
@@ -242,7 +251,7 @@ pub fn idle(tab: &Tab) -> bool {
         && !workspace::active(tab)
         && tab.model_ui.menu.is_none()
         && !tab.model_ui.split_open
-        && tab.model_ui.solid_open.is_none()
+        && !boolean_tool::active(tab)
         && !sketch_faces::is_picking(tab)
         && !placement::active(tab)
         && extrude::current(tab).is_none()
@@ -250,11 +259,20 @@ pub fn idle(tab: &Tab) -> bool {
         && tab.model_ui.pattern.is_none()
 }
 
+pub(super) fn body_at(tab: &Tab, point: [f32; 2], size: [f32; 2]) -> Option<(&str, [f64; 3])> {
+    let ray = Projection::current(tab, size).ray(point);
+    let (id, hit) = front(tab, ray)?;
+    Some((
+        id,
+        std::array::from_fn(|i| ray.origin[i] + hit.depth * ray.direction[i]),
+    ))
+}
+
 fn front(tab: &Tab, ray: crate::solid_mesh::Ray) -> Option<(&str, crate::solid_mesh::Hit)> {
     let mut nearest = None;
     for (id, mesh) in &tab.preview.solids {
         if !tab.model_ui.hidden_bodies.contains(id)
-            && let Some(hit) = mesh.hit(
+            && let Some(hit) = boolean_tool::target_geometry(tab, id).unwrap_or(mesh).hit(
                 ray,
                 nearest.map_or(f64::INFINITY, |(_, h): (&str, crate::solid_mesh::Hit)| {
                     h.depth

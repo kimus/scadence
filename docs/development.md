@@ -18,51 +18,56 @@ just check  # Check formatting, lint, and tests
 ```
 
 `just bundle` builds a local `target/Scadence.app` with its Finder and Dock
-icon. The bundle isn't notarized or prepared for distribution. To regenerate
+icon (requires `jq`). The bundle isn't notarized or prepared for distribution. To regenerate
 the icon from the [SVG logo](../assets/scadence-logo.svg) on macOS:
 
 ```sh
 sips -s format png -z 1024 1024 assets/scadence-logo.svg --out crates/app/assets/scadence.png
 ```
 
-After building the app on macOS, run `python3 scripts/check-visual-model.py`
-for the scripted round-trip check and `target/visual-modeling.png` snapshot.
+### Headless UI tests
 
-### Check file opening and build movie export
+Run `cargo test --locked -p scadence --test headless_ui` on macOS. These Rust
+integration tests drive the real app through Rune's headless input scripts and
+assert on its JSON element tree. They cover startup, constrained sketches,
+Trim/Extend/Delete, Subtract/Intersect, angled face and edge picks,
+face-reference repair, and building a pegboard from scratch.
 
-On macOS, run the startup and native movie regression checks:
+CI and `just check` lint the workspace and all test targets with
+`cargo clippy --locked --workspace --all-targets -- -D warnings`. The GPU UI
+scenarios run on macOS and are compiled but skipped on other platforms until
+their headless backends are verified.
+
+### Check build movie export
+
+The workspace tests cover native movie encoding and replay. To export a sample
+movie from the command line on macOS, run:
 
 ```sh
-cargo build -p scadence
-python3 scripts/check-command-line-open.py
-python3 scripts/check-model-movie.py
+cargo run --locked -p scadence -- animate examples/pegboard-movie.scadence --output target/pegboard.mp4
 ```
 
-To keep a sample movie, run:
+To record the scripted pegboard UI test instead, pass a new output directory
+and keep FFmpeg on `PATH`:
 
 ```sh
-target/debug/scadence animate examples/pegboard-movie.scadence --output target/pegboard.mp4
+SCADENCE_PEGBOARD_OUTPUT=target/pegboard-recording \
+  cargo test --locked -p scadence --test headless_ui pegboard_from_blank_document -- --nocapture
 ```
 
-The native movie check runs both export paths with an empty `PATH` to catch
-accidental dependencies on encoder tools. The older
-`python3 scripts/check-pegboard-ui.py --movie` is a scripted Rune recording that
-still uses FFmpeg, not native history playback.
+This saves the model, screenshot, and Rune recording. It is not native History
+playback.
 
 ### Check geometry export and import
 
-From the repository root on macOS, point the acceptance check at a stock
-OpenSCAD build with CLI CGAL support:
+The workspace tests cover STL, 3MF, and native model exchange. To also check
+that a stock OpenSCAD build with CLI CGAL support can render the exported
+pegboard, run:
 
 ```sh
-cargo build -p scadence
-SCADENCE_TEST_OPENSCAD=/path/to/OpenSCAD python3 scripts/check-model-export.py
+SCADENCE_TEST_OPENSCAD=/path/to/OpenSCAD \
+  cargo test --locked -p scadence stock_openscad_renders_the_finished_pegboard -- --ignored
 ```
-
-The check compares the STL, 3MF, and stock OpenSCAD pegboard outputs, then
-reopens the native import with no source or sidecar files. Scadence runs with
-an empty `PATH` in the check; stock OpenSCAD is used only to verify that the
-generated `.scad` files work outside Scadence.
 
 Rune is pre-release, so its Git dependency is pinned to one revision.
 
@@ -84,21 +89,22 @@ See the [modeling workflow](modeling-workflow.md) for interaction design,
 
 ## macOS releases
 
-To release, update the workspace version, `Cargo.lock`, and the matching
-`## <version>` heading in [CHANGELOG.md](../CHANGELOG.md). After the release
-commit is merged, push its matching version tag (for example, `v0.3.0`).
-Do not create the GitHub Release manually.
+Merge the release changes into `main`, then create and publish a GitHub Release
+with a new `MAJOR.MINOR.PATCH` tag targeting `main`. For example, use `0.4.0`
+for both the tag and release title, without a `v` prefix. Write the release
+notes in GitHub; you do not need to bump `Cargo.toml` or
+`Cargo.lock` just to publish a release.
 
-The [macOS release workflow](../.github/workflows/release-macos.yml) runs CI
-on the tagged commit, checks the tag against the Cargo version, and builds and
-verifies the Apple silicon app. GitHub Actions publishes the release with the
-changelog notes and `Scadence-macOS-arm64.zip` only after those checks pass.
-The archive includes dependency notices and is ad hoc signed, not notarized.
-Regular branch pushes and pull requests run CI without publishing.
+The [macOS release workflow](../.github/workflows/release-macos.yml) checks that
+the tagged commit is on `main`, runs CI, and stamps the build with the release
+tag's version. That version appears in **About Scadence** in the bundled app.
+After building and verifying the Apple silicon app, Actions attaches
+`Scadence-macOS-arm64.zip` to the same GitHub Release. The archive is not
+available until the workflow finishes. It includes dependency notices and is
+ad hoc signed, not notarized. Pushing a tag alone does not build a release.
 
 ## Landing page
 
-The landing page is static. Run
-`python3 -m http.server 8000 --directory docs` from the repository root
-and open [localhost:8000](http://localhost:8000). The pegboard model links
-to the [finished example](../examples/pegboard-finished.scadence) on GitHub.
+The landing page is static. Open `docs/index.html` in your browser. The
+pegboard model links to the [finished example](../examples/pegboard-finished.scadence)
+on GitHub.

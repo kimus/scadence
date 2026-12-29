@@ -24,41 +24,29 @@ cargo about generate --locked --fail --manifest-path crates/app/Cargo.toml \
     --config scripts/macos-release-licenses.toml --format json -o "$work/rust-licenses.json"
 cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-darwin > "$work/metadata.json"
 
-python3 - "$work" "$notices" <<'PY'
-import json
-from pathlib import Path
-import shutil
-import sys
+jq -e '.licenses | length > 0' "$work/rust-licenses.json" >/dev/null
+jq -r '.licenses[] | .name, (.used_by[] | "  \(.crate.name) \(.crate.version)"), .text, ""' \
+    "$work/rust-licenses.json" > "$notices/Rust dependencies.txt"
 
-work, notices = map(Path, sys.argv[1:])
-report = json.loads((work / 'rust-licenses.json').read_text())
-licenses = report['licenses']
-if not licenses:
-    raise SystemExit('No runtime licenses were resolved')
-with (notices / 'Rust dependencies.txt').open('w', encoding='utf-8') as out:
-    for license in licenses:
-        print(license['name'], file=out)
-        for entry in license['used_by']:
-            package = entry['crate']
-            print(f"  {package['name']} {package['version']}", file=out)
-        print(license['text'], '\n', file=out)
+font_manifest=$(jq -er '.packages[] | select(.name == "rune-text-fonts") | .manifest_path' "$work/metadata.json")
+font_dir=$(dirname "$font_manifest")
+cp "$font_dir/../../THIRD_PARTY_NOTICES.md" "$notices/Rune-THIRD_PARTY_NOTICES.md"
+cp "$font_dir/assets/Inter-LICENSE.txt" "$font_dir/assets/IBMPlexMono-LICENSE.txt" "$notices/"
 
-packages = json.loads((work / 'metadata.json').read_text())['packages']
-font_manifest = Path(next(p['manifest_path'] for p in packages if p['name'] == 'rune-text-fonts'))
-shutil.copyfile(font_manifest.parents[2] / 'THIRD_PARTY_NOTICES.md', notices / 'Rune-THIRD_PARTY_NOTICES.md')
-for name in ['Inter-LICENSE.txt', 'IBMPlexMono-LICENSE.txt']:
-    shutil.copyfile(font_manifest.parent / 'assets' / name, notices / name)
-
-manifold = {p['id'] for p in packages if p['name'] == 'manifold-csg-sys'}
-messages = (json.loads(line) for line in (work / 'build.jsonl').read_text().splitlines())
-out_dir = next(Path(m['out_dir']) for m in messages if m.get('reason') == 'build-script-executed' and m['package_id'] in manifold)
-shutil.copyfile(out_dir / 'manifold-src' / 'LICENSE', notices / 'Manifold-LICENSE.txt')
+out_dir=$(jq -ser --slurpfile metadata "$work/metadata.json" '
+    ($metadata[0].packages | map(select(.name == "manifold-csg-sys") | .id)) as $ids
+    | first(.[] | select(.reason == "build-script-executed")
+        | select(.package_id as $id | $ids | index($id)) | .out_dir)
+' "$work/build.jsonl")
+cp "$out_dir/manifold-src/LICENSE" "$notices/Manifold-LICENSE.txt"
 # CMake can fetch native source deps that do not appear in Cargo's package graph.
-for vendor in sorted((out_dir / 'build' / '_deps').glob('*-src')):
-    for notice in sorted(vendor.glob('LICENSE*')) + sorted(vendor.glob('NOTICE*')):
-        if notice.is_file():
-            shutil.copyfile(notice, notices / f'{vendor.name}-{notice.name}')
-PY
+for vendor in "$out_dir"/build/_deps/*-src; do
+    for notice in "$vendor"/LICENSE* "$vendor"/NOTICE*; do
+        if [[ -f "$notice" ]]; then
+            cp "$notice" "$notices/$(basename "$vendor")-$(basename "$notice")"
+        fi
+    done
+done
 
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

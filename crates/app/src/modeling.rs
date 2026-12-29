@@ -11,6 +11,7 @@ pub mod edge_treatment;
 pub mod extrude;
 pub(crate) mod linear_pattern;
 pub use linear_pattern::confirm as confirm_linear_pattern;
+pub mod boolean_tool;
 pub mod parameters;
 pub mod placement;
 pub mod sketch_faces;
@@ -38,9 +39,8 @@ pub struct ModelUi {
     collapsed_groups: BTreeSet<ItemKind>,
     open_history: Option<String>,
     split_open: bool,
-    solid_open: Option<model::SolidOperation>,
+    boolean_draft: Option<boolean_tool::Draft>,
     pattern: Option<linear_pattern::Draft>,
-    keep_removed: bool,
     extrude: Option<extrude::Draft>,
     extrude_face_hint: Option<String>,
     draft_version: u64,
@@ -446,7 +446,7 @@ pub fn cancel_tools(tab: &mut Tab) -> bool {
     let workspace = std::mem::take(&mut tab.model_ui.workspace);
     let solids = std::mem::take(&mut tab.model_ui.solids_open);
     let split = std::mem::take(&mut tab.model_ui.split_open);
-    let solid = tab.model_ui.solid_open.take().is_some();
+    let solid = tab.model_ui.boolean_draft.take().is_some();
     solid_selection::orbit(tab);
     edge_treatment::cancel(tab)
         || pattern
@@ -735,6 +735,9 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
     if workspace::active(tab) {
         return dock.child(workspace::controls(tab, kit));
     }
+    if boolean_tool::active(tab) {
+        return dock.child(boolean_tool::controls(tab, kit));
+    }
     if placement::active(tab) {
         return dock.child(placement::controls(tab, kit).key("model-placement-controls"));
     }
@@ -1006,13 +1009,10 @@ fn tools(tab: &Tab, kit: &Kit) -> El {
         }
         dock = dock.child(split_tools(tab, &model, target, kit));
         if model.bodies().any(|body| body.binding != target.binding) {
-            if let Some(op) = tab.model_ui.solid_open {
-                return rail().children(solid_tools(tab, &model, target, kit, op));
-            }
-            for op in model::SolidOperation::ALL {
-                dock = dock.children(solid_tools(tab, &model, target, kit, op));
-            }
+            dock = dock.children(model::SolidOperation::ALL.map(|op| boolean_action(tab, kit, op)));
         }
+    } else if tab.model_ui.selection.has_multiple_bodies() {
+        dock = dock.children(model::SolidOperation::ALL.map(|op| boolean_action(tab, kit, op)));
     }
     dock
 }
@@ -1025,7 +1025,6 @@ fn split_tools(tab: &Tab, model: &model::Model, target: &model::Feature, kit: &K
             .on_press(move |state: &mut State| {
                 if let Some(tab) = state.tabs.get_mut(id) {
                     tab.model_ui.split_open = !tab.model_ui.split_open;
-                    tab.model_ui.solid_open = None;
                 }
             })
             .build(kit, "model-split"),
@@ -1095,116 +1094,15 @@ fn add_split(state: &mut State, id: crate::tabs::TabId, cutter: Option<&str>, tx
     files::sync_title(state, tx);
 }
 
-fn solid_tools(
-    tab: &Tab,
-    model: &model::Model,
-    target: &model::Feature,
-    kit: &Kit,
-    op: model::SolidOperation,
-) -> Vec<El> {
+fn boolean_action(tab: &Tab, kit: &Kit, op: model::SolidOperation) -> El {
     let id = tab.id;
-    let call = op.call();
-    let open = tab.model_ui.solid_open == Some(op);
-    let mut actions = vec![
-        action(
-            op.label(),
-            if op == model::SolidOperation::Subtract {
-                Glyph::Subtract
-            } else {
-                Glyph::Intersect
-            },
-        )
-        .expanded(open)
-        .on_press(move |s: &mut State| {
-            if let Some(tab) = s.tabs.get_mut(id) {
-                tab.model_ui.solid_open = (!open).then_some(op);
-                tab.model_ui.split_open = false;
+    action(op.label(), boolean_tool::glyph(op))
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            if let Some(tab) = state.tabs.get_mut(id) {
+                boolean_tool::begin(tab, op, tx);
             }
         })
-        .build(kit, &format!("model-{call}")),
-    ];
-    if open {
-        let theme = tok::theme(true);
-        let keep = tab.model_ui.keep_removed;
-        actions.push(
-            action(
-                if keep {
-                    "Keep Removed: On"
-                } else {
-                    "Keep Removed: Off"
-                },
-                Glyph::Split,
-            )
-            .expanded(keep)
-            .on_press(move |s: &mut State| {
-                if let Some(tab) = s.tabs.get_mut(id) {
-                    tab.model_ui.keep_removed = !tab.model_ui.keep_removed;
-                }
-            })
-            .build(kit, &format!("model-{call}-keep")),
-        );
-        actions.push(
-            text("Choose a solid cutter")
-                .key("model-cutter-hint")
-                .font(type_::BODY)
-                .color(theme.text_secondary),
-        );
-        for cutter in model.bodies().filter(|body| body.binding != target.binding) {
-            let binding = cutter.binding.clone();
-            actions.push(
-                action(cutter.body.name.clone(), Glyph::Box)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        add_boolean(s, id, op, &binding, tx)
-                    })
-                    .build(kit, &format!("model-{call}-cutter-{}", cutter.binding)),
-            );
-        }
-    }
-    actions
-}
-
-fn add_boolean(
-    state: &mut State,
-    id: crate::tabs::TabId,
-    op: model::SolidOperation,
-    cutter: &str,
-    tx: &mut Tx,
-) {
-    let Some(tab) = state.tabs.get_mut(id) else {
-        return;
-    };
-    let Ok(model) = model::read(&tab.document.edit.text) else {
-        return;
-    };
-    let Some(target) = tab
-        .model_ui
-        .selection
-        .single_item()
-        .and_then(|id| model.feature(id))
-    else {
-        return;
-    };
-    if target.binding == cutter
-        || !model
-            .by_binding(cutter)
-            .is_some_and(|body| model.is_current(body))
-    {
-        return;
-    }
-    let [result, removed] = model.next_output_bindings(["result", "removed"]);
-    let call = op.call();
-    let source = if tab.model_ui.keep_removed {
-        format!(
-            "\nconst {{ result: {result}, removed: {removed} }} = {call}({}, {cutter}, {{ keepRemoved: true }});\n",
-            target.binding
-        )
-    } else {
-        format!("\nconst {result} = {call}({}, {cutter});\n", target.binding)
-    };
-    append(tab, &source);
-    tab.model_ui.solid_open = None;
-    tab.model_ui.history = true;
-    files::sync_title(state, tx);
+        .build(kit, &format!("model-{}", op.call()))
 }
 
 pub fn outlines(tab: &Tab, [w, h]: [f32; 2]) -> El {
@@ -1691,7 +1589,10 @@ fn item_row(tab: &Tab, kit: &Kit, kind: ItemKind, item: &model::Item, key: &str)
         )
         .on_press(move |state: &mut State, tx: &mut Tx| {
             if let Some(tab) = state.tabs.get_mut(id) {
-                if kind == ItemKind::Sketch && !hidden {
+                if kind == ItemKind::Body && boolean_tool::active(tab) {
+                    boolean_tool::pick(tab, &select_id);
+                    tx.focus("preview-surface", false);
+                } else if kind == ItemKind::Sketch && !hidden {
                     if workspace::id(tab) != Some(select_id.as_str()) {
                         solid_selection::item(tab, &select_id, false, false);
                         workspace::enter(tab, tx);

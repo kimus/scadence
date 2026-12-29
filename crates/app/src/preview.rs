@@ -374,6 +374,7 @@ struct Uploaded {
     visible: bool,
     edge_reference: bool,
     movie_ghost: bool,
+    boolean_ghost: bool,
     accented: bool,
     selected_patches: Vec<usize>,
     accented_edges: Vec<u32>,
@@ -461,6 +462,10 @@ impl Compositor<State> for Preview {
                     .map(|mesh| (None, mesh, None, false)),
             )
             .chain(
+                crate::modeling::boolean_tool::meshes(tab)
+                    .map(|draft| (None, &draft.mesh, Some(&draft.geometry), false)),
+            )
+            .chain(
                 crate::modeling::extrude::mesh(tab)
                     .into_iter()
                     .chain(crate::modeling::edge_treatment::mesh(tab))
@@ -472,7 +477,12 @@ impl Compositor<State> for Preview {
             surfaces.push(surface.cloned());
             let surface = surface.map(Arc::as_ref);
             let movie_ghost = body.is_some_and(|id| tab.movie_visual.ghost.as_ref() == Some(id));
+            let boolean_ghost = body.is_some_and(|id| {
+                !tab.model_ui.hidden_bodies.contains(id)
+                    && crate::modeling::boolean_tool::ghost(tab, id)
+            });
             let edge_reference = movie_ghost
+                || boolean_ghost
                 || body.is_some_and(|id| {
                     !tab.model_ui.hidden_bodies.contains(id)
                         && crate::modeling::edge_treatment::replaces_body(tab, id)
@@ -482,6 +492,7 @@ impl Compositor<State> for Preview {
                     ((!tab.movie_visual.focus && !tab.model_ui.hidden_bodies.contains(id))
                         || tab.movie_visual.reveal.as_ref() == Some(id))
                         && !crate::modeling::extrude::replaces_body(tab, id)
+                        && !crate::modeling::boolean_tool::replaces(tab, id)
                 });
             let extruding = crate::modeling::extrude::current(tab).is_some();
             let accented = scad_preview
@@ -503,6 +514,7 @@ impl Compositor<State> for Preview {
             let uploaded = &mut self.models[count];
             uploaded.edge_reference = edge_reference;
             uploaded.movie_ghost = movie_ghost;
+            uploaded.boolean_ghost = boolean_ghost;
             uploaded.selected_patches.clear();
             uploaded.accented_edges.clear();
             uploaded.hover_patch = None;
@@ -682,6 +694,11 @@ impl Compositor<State> for Preview {
                     pass.draw(first..end, material..material + 1);
                 }
             }
+            pass.set_pipeline(&scene.ghost);
+            for model in self.models.iter().filter(|model| model.boolean_ghost) {
+                pass.set_vertex_buffer(0, model.buffer.slice(..));
+                pass.draw(0..model.mesh.indices.len() as u32, 0..1);
+            }
             pass.set_pipeline(&scene.guides);
             pass.set_bind_group(0, &scene.draw_group, &[]);
             // Keep the coarse extent; each square is divided into five (see vs_guides).
@@ -730,7 +747,9 @@ impl Compositor<State> for Preview {
                         continue;
                     };
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    if model.visible && model.accented == accent || accent && model.movie_ghost {
+                    if model.visible && model.accented == accent
+                        || accent && (model.movie_ghost || model.boolean_ghost)
+                    {
                         pass.draw(0..6, surface.feature_edges.clone());
                     }
                     if accent && !model.accented {
@@ -908,6 +927,7 @@ fn upload(
         accented: false,
         edge_reference: false,
         movie_ghost: false,
+        boolean_ghost: false,
         selected_patches: Vec::new(),
         accented_edges: Vec::new(),
         hover_patch: None,
@@ -1070,6 +1090,7 @@ struct Scene {
     targets: Targets,
     camera: gpu::Buffer,
     draw: gpu::RenderPipeline,
+    ghost: gpu::RenderPipeline,
     sketch: gpu::RenderPipeline,
     edges: gpu::RenderPipeline,
     accent_edges: gpu::RenderPipeline,
@@ -1152,30 +1173,34 @@ impl Scene {
             ],
         });
         let targets = Targets::new(device, size, &camera, &edge_layout, &blit_layout);
-        let draw = pipeline(
-            device,
-            "SCAD mesh",
-            include_str!("preview_mesh.wgsl"),
-            &draw_layout,
-            &[Some(gpu::VertexBufferLayout {
-                array_stride: 24,
-                step_mode: gpu::VertexStepMode::Vertex,
-                attributes: &[
-                    gpu::VertexAttribute {
-                        format: gpu::VertexFormat::Float32x3,
-                        offset: 0,
-                        shader_location: 0,
-                    },
-                    gpu::VertexAttribute {
-                        format: gpu::VertexFormat::Float32x3,
-                        offset: 12,
-                        shader_location: 1,
-                    },
-                ],
-            })],
-            COLOR,
-            Draw::Mesh,
-        );
+        let mesh = |label, style| {
+            pipeline(
+                device,
+                label,
+                include_str!("preview_mesh.wgsl"),
+                &draw_layout,
+                &[Some(gpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: gpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        gpu::VertexAttribute {
+                            format: gpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        gpu::VertexAttribute {
+                            format: gpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                    ],
+                })],
+                COLOR,
+                style,
+            )
+        };
+        let draw = mesh("SCAD mesh", Draw::Mesh);
+        let ghost = mesh("Transparent Boolean tool body", Draw::Ghost);
         let sketch = pipeline(
             device,
             "Depth-tested sketch fills",
@@ -1221,6 +1246,7 @@ impl Scene {
             targets,
             camera,
             draw,
+            ghost,
             sketch,
             edges: edge(Draw::Edges),
             accent_edges: edge(Draw::AccentEdges),
@@ -1235,6 +1261,7 @@ impl Scene {
 
 enum Draw {
     Mesh,
+    Ghost,
     Sketch,
     Edges,
     AccentEdges,
@@ -1256,9 +1283,10 @@ fn pipeline(
         Draw::Sketch => ("vs_sketch", "fs_sketch"),
         Draw::Edges => ("vs_edge", "fs_edge"),
         Draw::AccentEdges => ("vs_edge_accent", "fs_edge_accent"),
+        Draw::Ghost => ("vs", "fs_ghost"),
         _ => ("vs", "fs"),
     };
-    let depth = matches!(draw, Draw::Mesh | Draw::Guides | Draw::Sketch);
+    let depth = matches!(draw, Draw::Mesh | Draw::Ghost | Draw::Guides | Draw::Sketch);
     let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some(label),
         source: gpu::ShaderSource::Wgsl(wgsl.into()),
@@ -1294,6 +1322,7 @@ fn pipeline(
             } else {
                 gpu::PrimitiveTopology::TriangleList
             },
+            cull_mode: matches!(draw, Draw::Ghost).then_some(gpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: depth.then(|| gpu::DepthStencilState {

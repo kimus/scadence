@@ -783,6 +783,60 @@ fn one_treatment_bevels_all_50_pegboard_openings() {
 }
 
 #[test]
+fn movie_pegboard_sketch_preview_updates_lines_without_building_solids() {
+    let source = include_str!("../../../../examples/pegboard-movie.scadence").replace(
+        "at: [-70, -70], width: 5, length: 15, angle: 90 })",
+        "at: [-70, -70], width: 5, length: 15, angle: 90 }), line_1: line({ from: [-80, -70], to: [-60, -70] })",
+    );
+    let rendered = crate::render_model_sketches(&source, None).result.unwrap();
+    let sketch = rendered
+        .outline
+        .iter()
+        .find(|s| s.id == "sketch_3")
+        .unwrap();
+    assert_eq!(
+        sketch.open_lines,
+        [vec![[-80., -70., 0.], [-60., -70., 0.]]]
+    );
+    assert!(
+        sketch
+            .topology
+            .as_ref()
+            .unwrap()
+            .sketch_line("line_1")
+            .is_some()
+    );
+    assert!(rendered.mesh.is_empty() && rendered.bodies.is_empty());
+    assert!(rendered.treatment_views.is_empty());
+}
+
+#[test]
+fn movie_pegboard_keeps_all_fifty_rim_references_with_extra_sketch_drawings() {
+    let source = include_str!("../../../../examples/pegboard-movie.scadence").replace(
+        "at: [-90, -90], width: 5, length: 15, angle: 90 })",
+        "at: [-90, -90], width: 5, length: 15, angle: 90 }), extra: rectangle({ at: [-105, -100], size: [30, 10] })",
+    );
+    let rendered = crate::render_model_with_history(&source, None)
+        .result
+        .unwrap();
+    assert!(
+        rendered.step_issues.is_empty(),
+        "{:?}",
+        rendered.step_issues
+    );
+    let plate = &rendered
+        .bodies
+        .iter()
+        .find(|(id, _)| id == "body_1")
+        .unwrap()
+        .1;
+    assert_eq!(face_loops(plate, 4.), 51);
+    // The slot lip remains rounded even where the extra rectangle crosses its sketch.
+    let lip = [-87.2, -90.];
+    assert!(!cap_hits(plate, lip, 4.) && cap_hits(plate, lip, 0.));
+}
+
+#[test]
 fn movie_pegboard_keeps_all_fifty_through_openings() {
     let source = include_str!("../../../../examples/pegboard-movie.scadence");
     let mut replay = crate::replay::Replay::new(source.into(), None).unwrap();

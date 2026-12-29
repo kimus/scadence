@@ -149,7 +149,19 @@ fn edit_relation(
     apply_edit(tab, range, replacement, &id)
 }
 
+fn locks_point(relation: &Relation, point: &str) -> bool {
+    relation.kind == Kind::Fixed
+        && relation
+            .refs
+            .first()
+            .is_some_and(|reference| reference == point)
+}
+
 fn remove(tab: &mut Tab, id: &str) -> Result<(), String> {
+    remove_matching(tab, |relation| relation.id == id)
+}
+
+fn remove_matching(tab: &mut Tab, matches: impl Fn(&Relation) -> bool) -> Result<(), String> {
     let sketch = current(tab)
         .and_then(|s| s.id.clone())
         .ok_or("No active sketch")?;
@@ -160,7 +172,7 @@ fn remove(tab: &mut Tab, id: &str) -> Result<(), String> {
     let remaining = model
         .constraints
         .iter()
-        .filter(|r| r.id != id)
+        .filter(|r| !matches(r))
         .map(|r| format!("{}: {}", r.id, &source[r.span.clone()]))
         .collect::<Vec<_>>()
         .join(", ");
@@ -348,10 +360,30 @@ pub(super) fn panel(tab: &Tab, kit: &Kit, s: &Sketching) -> El {
         })
         .collect::<Vec<_>>();
     if s.constraints.draft.is_none() {
+        let locked = match s.constraints.selected.as_slice() {
+            [point] if sketch.constraints.iter().any(|r| locks_point(r, point)) => Some(point),
+            _ => None,
+        };
+        if let Some(point) = locked {
+            let point = point.clone();
+            out = out.child(
+                Button::new("Unlock")
+                    .on_press(move |state: &mut State, tx: &mut Tx| {
+                        if let Some(tab) = state.tabs.get_mut(tab_id) {
+                            let result = remove_matching(tab, |r| locks_point(r, &point));
+                            finish(state, tab_id, result, tx);
+                        }
+                    })
+                    .build(kit)
+                    .key("constraint-unlock"),
+            );
+        }
         let mut actions = row().gap(3.).key("constraint-actions-0");
         for (i, kind) in Kind::ALL
             .into_iter()
-            .filter(|kind| applicable(*kind, &selected))
+            .filter(|kind| {
+                applicable(*kind, &selected) && (locked.is_none() || *kind != Kind::Fixed)
+            })
             .enumerate()
         {
             if i > 0 && i % 2 == 0 {
@@ -359,30 +391,34 @@ pub(super) fn panel(tab: &Tab, kit: &Kit, s: &Sketching) -> El {
                 actions = row().gap(3.).key(format!("constraint-actions-{i}"));
             }
             actions = actions.child(
-                Button::new(label(kind))
-                    .on_press(move |state: &mut State, tx: &mut Tx| {
-                        let Some(tab) = state.tabs.get_mut(tab_id) else {
-                            return;
-                        };
-                        if kind.dimension() {
-                            let n = current(tab)
-                                .and_then(|s| measure(tab, s, kind))
-                                .map(|n| (n * 1e8).round() / 1e8)
-                                .unwrap_or(0.);
-                            let s = current_mut(tab).unwrap();
-                            s.constraints.draft = Some(Draft {
-                                relation: None,
-                                kind,
-                                value: TextEdit::new(n.to_string()),
-                            });
-                            tx.focus("constraint-value", false);
-                        } else {
-                            let result = edit_relation(tab, kind, None, None);
-                            finish(state, tab_id, result, tx);
-                        }
-                    })
-                    .build(kit)
-                    .key(format!("add-constraint-{}", kind.name())),
+                Button::new(if kind == Kind::Fixed {
+                    "Lock"
+                } else {
+                    label(kind)
+                })
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    let Some(tab) = state.tabs.get_mut(tab_id) else {
+                        return;
+                    };
+                    if kind.dimension() {
+                        let n = current(tab)
+                            .and_then(|s| measure(tab, s, kind))
+                            .map(|n| (n * 1e8).round() / 1e8)
+                            .unwrap_or(0.);
+                        let s = current_mut(tab).unwrap();
+                        s.constraints.draft = Some(Draft {
+                            relation: None,
+                            kind,
+                            value: TextEdit::new(n.to_string()),
+                        });
+                        tx.focus("constraint-value", false);
+                    } else {
+                        let result = edit_relation(tab, kind, None, None);
+                        finish(state, tab_id, result, tx);
+                    }
+                })
+                .build(kit)
+                .key(format!("add-constraint-{}", kind.name())),
             );
         }
         out = out.child(actions);
@@ -512,6 +548,103 @@ pub(super) fn pick(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) {
             s.constraints.selected.push(name.clone());
         }
     }
+}
+
+/// Fixed points remain visible even before entering Constraints mode.
+pub fn markers(tab: &Tab, kit: &Kit, size: [f32; 2]) -> Option<El> {
+    let s = current(tab)?;
+    let outline = sketch_faces::outline(tab, s.id.as_deref()?)?;
+    if outline.locked_points.is_empty() {
+        return None;
+    }
+    let tab_id = tab.id;
+    let projection = Projection::current(tab, size);
+    let interactive = s.constraints.active || matches!(s.tool, Some(Tool::Select) | None);
+    // These are projected viewport coordinates, not animated UI layout.
+    let mut layer = col()
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none())
+        .key("sketch-locked-points");
+    for (point, local) in &outline.locked_points {
+        let [x, y] = projection.screen(outline.plane.world(*local));
+        if !(x >= 0. && x < size[0] && y >= 0. && y < size[1]) {
+            continue;
+        }
+        let selected = s.constraints.active && s.constraints.selected.contains(point);
+        let color = if selected {
+            sketch_faces::HIGHLIGHT_INK
+        } else {
+            Color::srgb(0x5bdd78)
+        };
+        let dot = row()
+            .size(20., 20.)
+            .items_center()
+            .justify_center()
+            .pin(Some(x - 10.), Some(y - 10.), None, None)
+            .frame_motion(rune::Anim::INSTANT)
+            .transition(rune::Transition::none())
+            .key(format!("constraint-fixed-point-{point}"))
+            .child(
+                row()
+                    .size(8., 8.)
+                    .radius(4.)
+                    .border(1.5, color)
+                    .fill(kit.c.layer_01),
+            );
+        let dot = if interactive {
+            let reference = point.clone();
+            dot.role("button")
+                .label(format!("Locked point {point}"))
+                .focusable(true)
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    let Some(tab) = state.tabs.get_mut(tab_id) else {
+                        return;
+                    };
+                    let Some(s) = current_mut(tab) else { return };
+                    if s.constraints.active && tx.mods().shift {
+                        s.shift = true;
+                        pick(tab, [x, y], size);
+                    } else {
+                        s.cancel_draft();
+                        s.tool = None;
+                        s.constraints = Controls {
+                            active: true,
+                            selected: vec![reference.clone()],
+                            ..Default::default()
+                        };
+                    }
+                    tx.focus("preview-surface", false);
+                })
+        } else {
+            dot.inert()
+        };
+        layer = layer.child(dot);
+        if selected {
+            let ink = kit.c.text_base;
+            let lock = Shape::new()
+                .stroke(
+                    vec![[4., 7.], [4., 4.], [5., 2.], [9., 2.], [10., 4.], [10., 7.]],
+                    1.4,
+                    ink,
+                )
+                .fill(vec![[2.5, 6.5], [11.5, 6.5], [11.5, 13.], [2.5, 13.]], ink);
+            layer = layer.child(
+                row()
+                    .size(18., 18.)
+                    .items_center()
+                    .justify_center()
+                    .radius(4.)
+                    .fill(kit.c.layer_01)
+                    .key(format!("constraint-lock-icon-{point}"))
+                    .pin(Some(x + 7.), Some(y + 7.), None, None)
+                    .frame_motion(rune::Anim::INSTANT)
+                    .transition(rune::Transition::none())
+                    .child(canvas(lock).size(14., 14.))
+                    .inert(),
+            );
+        }
+    }
+    Some(layer)
 }
 
 pub(super) fn paint(

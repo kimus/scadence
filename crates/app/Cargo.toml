@@ -19,3 +19,6 @@ scadence-workspace.workspace = true
 tempfile = "3"
 zip = { version = "9", default-features = false }
 
+[dev-dependencies]
+serde_json = "1"
+
