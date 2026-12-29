@@ -1847,6 +1847,7 @@ dependencies = [
  "scadence-openscad",
  "scadence-viewport",
  "scadence-workspace",
+ "serde_json",
  "tempfile",
  "zip",
 ]

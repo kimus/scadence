@@ -8,10 +8,10 @@ default:
 
 check: && test
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-targets -- -D warnings
 
 test:
-    cargo test --workspace
+    cargo test --locked --workspace
 
 dev:
     cargo run -p scadence

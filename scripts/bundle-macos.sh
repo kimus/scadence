@@ -16,8 +16,8 @@ done
 iconutil -c icns -o "$app/Resources/Scadence.icns" "$iconset"
 cp "$target/release/scadence" "$app/MacOS/Scadence"
 cp crates/app/assets/Info.plist "$app/Info.plist"
-version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c \
-    'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "scadence"))')
+version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er \
+    '.packages[] | select(.name == "scadence") | .version')
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" \
     -c "Add :CFBundleVersion string $version" "$app/Info.plist"
 codesign --force --sign - "${app%/Contents}"
