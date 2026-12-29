@@ -4,6 +4,7 @@ use scadence_openscad::model::{SketchPlane, WorldPlane, face::LineEditMode};
 
 use super::*;
 
+mod constraints;
 mod coordinates;
 mod guides;
 mod line_edit;
@@ -31,10 +32,12 @@ pub(super) struct Sketching {
     tool: Option<Tool>,
     start: Option<Point>,
     slot_axis: Option<[f64; 2]>,
+    arc_start: Option<[f64; 2]>,
     hover: Option<Point>,
     pointer: Option<([f32; 2], [f32; 2])>,
     shift: bool,
     dimensions: [TextEdit; 2],
+    constraints: constraints::Controls,
     guides: guides::Guides,
     line_edit: Option<Result<line_edit::Preview, String>>,
 }
@@ -42,8 +45,11 @@ pub(super) struct Sketching {
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Line,
+    FreeLine,
     Rectangle,
     Slot,
+    Circle,
+    Arc,
     Edit(LineEditMode),
 }
 
@@ -66,6 +72,7 @@ impl Sketching {
         self.pointer = None;
         self.dimensions = Default::default();
         self.slot_axis = None;
+        self.arc_start = None;
         self.guides = Default::default();
         let line_edit = self.line_edit.take().is_some();
         self.start.take().is_some() || line_edit
@@ -202,10 +209,12 @@ fn begin(
         tool: None,
         start: None,
         slot_axis: None,
+        arc_start: None,
         hover: None,
         pointer: None,
         shift: tx.mods().shift,
         dimensions: Default::default(),
+        constraints: Default::default(),
         guides: Default::default(),
         line_edit: None,
     }));
@@ -226,6 +235,8 @@ pub(crate) fn replay_sketch(
         model::Drawing::Rectangle { .. } => Tool::Rectangle,
         model::Drawing::Slot { .. } => Tool::Slot,
         model::Drawing::Line { .. } => Tool::Line,
+        model::Drawing::Circle { .. } => Tool::Circle,
+        model::Drawing::Arc { .. } => Tool::Arc,
     });
     tab.model_ui.workspace = Workspace::Sketch(Box::new(Sketching {
         id: None,
@@ -240,10 +251,12 @@ pub(crate) fn replay_sketch(
             feedback: None,
         }),
         slot_axis,
+        arc_start: None,
         hover: None,
         pointer: None,
         shift: false,
         dimensions: dimensions.map(|text| TextEdit::new(&text)),
+        constraints: Default::default(),
         guides: Default::default(),
         line_edit: None,
     }));
@@ -337,6 +350,15 @@ pub fn escape(tab: &mut Tab, tx: &mut Tx) -> bool {
     if !active(tab) {
         return false;
     }
+    if let Some(s) = current_mut(tab)
+        && s.constraints.active
+    {
+        if s.constraints.draft.take().is_none() {
+            s.constraints.active = false;
+        }
+        tx.focus("preview-surface", false);
+        return true;
+    }
     if !current_mut(tab).is_some_and(Sketching::cancel_draft) {
         tab.model_ui.workspace = Workspace::Modeling;
     }
@@ -349,6 +371,7 @@ fn arm(tab: &mut Tab, tool: Tool, tx: &mut Tx) {
         if s.tool != Some(tool) {
             s.cancel_draft();
             s.tool = Some(tool);
+            s.constraints.active = false;
         }
         tx.focus("preview-surface", false);
     }
@@ -394,6 +417,8 @@ pub fn key(tab: &mut Tab, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(s) if s.eq_ignore_ascii_case("l") => arm(tab, Tool::Line, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("r") => arm(tab, Tool::Rectangle, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("s") => arm(tab, Tool::Slot, tx),
+        Key::Text(s) if s.eq_ignore_ascii_case("c") => arm(tab, Tool::Circle, tx),
+        Key::Text(s) if s.eq_ignore_ascii_case("a") => arm(tab, Tool::Arc, tx),
         Key::Text(s) if s.eq_ignore_ascii_case("t") => arm(tab, Tool::Edit(LineEditMode::Trim), tx),
         Key::Tab if !event.mods.shift && dimensions_visible(tab) => tx.focus(DIMENSIONS[0], false),
         _ => return false,
@@ -469,6 +494,21 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                 ),
                 (Tool::Slot, "Slot", Some("S"), Glyph::Slot, "model-slot"),
                 (
+                    Tool::Circle,
+                    "Circle",
+                    Some("C"),
+                    Glyph::Slot,
+                    "model-circle",
+                ),
+                (Tool::Arc, "Arc", Some("A"), Glyph::Slot, "model-arc"),
+                (
+                    Tool::FreeLine,
+                    "Free Line",
+                    None,
+                    Glyph::Line,
+                    "model-sketch-free-line",
+                ),
+                (
                     Tool::Edit(LineEditMode::Trim),
                     "Trim",
                     Some("T"),
@@ -507,6 +547,7 @@ pub(super) fn controls(tab: &Tab, kit: &Kit) -> El {
                     .children(click.map(|click| click.marker())),
                 );
             }
+            rail = rail.child(constraints::panel(tab, kit, s));
             let step = coordinates::display(crate::preview::sketch_grid_step(tab));
             let grid = if tab.model_ui.grid_snap_disabled {
                 "Grid off"
@@ -659,6 +700,10 @@ pub fn clear_hover(tab: &mut Tab) {
 }
 
 pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
+    if current(tab).is_some_and(|s| s.constraints.active) {
+        constraints::pick(tab, screen, size);
+        return false;
+    }
     let Some(s) = current_mut(tab) else {
         return false;
     };
@@ -674,6 +719,15 @@ pub fn click(tab: &mut Tab, screen: [f32; 2], size: [f32; 2]) -> bool {
         refresh_pointer(tab);
         return false;
     };
+    if s.tool == Some(Tool::Arc) && s.arc_start.is_none() {
+        if let Some(end) = &s.hover {
+            let [dx, dy] = slot_delta(start.local, end.local);
+            if dx.hypot(dy) > 1e-7 {
+                s.arc_start = Some(end.local);
+            }
+        }
+        return false;
+    }
     if s.tool == Some(Tool::Slot) && s.slot_axis.is_none() {
         if let Some(end) = &s.hover {
             let [dx, dy] = slot_delta(start.local, end.local);
@@ -696,17 +750,19 @@ fn commit(tab: &mut Tab) -> bool {
         return false;
     };
     let (prefix, drawing) = match s.tool {
-        Some(Tool::Line) => {
+        Some(Tool::Line | Tool::FreeLine) => {
             let Some(end) = s.hover.as_ref() else {
                 return false;
             };
             if (start.local[0] - end.local[0]).hypot(start.local[1] - end.local[1]) <= 1e-7 {
                 return false;
             }
-            (
-                "line",
-                format!("line({{ from: {}, to: {} }})", start.source, end.source),
-            )
+            let (a, b) = if s.tool == Some(Tool::FreeLine) {
+                (format!("{:?}", start.local), format!("{:?}", end.local))
+            } else {
+                (start.source.clone(), end.source.clone())
+            };
+            ("line", format!("line({{ from: {a}, to: {b} }})"))
         }
         Some(Tool::Rectangle) => {
             let Some([w, h]) = s.size() else {
@@ -728,6 +784,32 @@ fn commit(tab: &mut Tab) -> bool {
                 "slot",
                 format!(
                     "slot({{ at: [{x}, {y}], width: {width}, length: {length}, angle: {angle} }})"
+                ),
+            )
+        }
+        Some(Tool::Circle) => {
+            let Some(end) = s.hover.as_ref() else {
+                return false;
+            };
+            let [dx, dy] = slot_delta(start.local, end.local);
+            let radius = dx.hypot(dy);
+            if radius <= 1e-7 {
+                return false;
+            }
+            (
+                "circle",
+                format!("circle({{ at: {:?}, radius: {radius} }})", start.local),
+            )
+        }
+        Some(Tool::Arc) => {
+            let Some((from, to, clockwise)) = arc(s) else {
+                return false;
+            };
+            (
+                "arc",
+                format!(
+                    "arc({{ at: {:?}, from: {from:?}, to: {to:?}, clockwise: {clockwise} }})",
+                    start.local
                 ),
             )
         }
@@ -759,6 +841,21 @@ fn commit(tab: &mut Tab) -> bool {
     s.cancel_draft();
     s.start = next_start;
     true
+}
+
+fn arc(s: &Sketching) -> Option<([f64; 2], [f64; 2], bool)> {
+    let c = s.start.as_ref()?.local;
+    let a = s.arc_start?;
+    let [ux, uy] = slot_delta(c, a);
+    let [vx, vy] = slot_delta(c, s.hover.as_ref()?.local);
+    let d = vx.hypot(vy);
+    if d <= 1e-7 {
+        return None;
+    }
+    let r = ux.hypot(uy);
+    let b = [c[0] + r * vx / d, c[1] + r * vy / d];
+    let [dx, dy] = slot_delta(a, b);
+    (dx.hypot(dy) > 1e-7).then_some((a, b, ux * vy - uy * vx < 0.))
 }
 
 const DIMENSIONS: [&str; 2] = ["sketch-width", "sketch-height"];
@@ -953,8 +1050,12 @@ pub fn hint(tab: &Tab, kit: &Kit) -> Option<El> {
         Workspace::Attached { .. } => "Choose a sketch on this face.",
         Workspace::Sketch(s) => match (s.tool?, s.start.is_some()) {
             (Tool::Edit(mode), _) => line_edit::hint(tab, s, mode),
-            (Tool::Line, false) => "Click the start point.",
-            (Tool::Line, true) => "Click the end point.",
+            (Tool::Line | Tool::FreeLine, false) => "Click the start point.",
+            (Tool::Line | Tool::FreeLine, true) => "Click the end point.",
+            (Tool::Circle | Tool::Arc, false) => "Click the center.",
+            (Tool::Circle, true) => "Click to set the radius.",
+            (Tool::Arc, true) if s.arc_start.is_none() => "Click the arc start.",
+            (Tool::Arc, true) => "Click the arc end.",
             (Tool::Rectangle, false) => "Click the center.",
             (Tool::Rectangle, true) => "Click a corner, or enter dimensions and press Return.",
             (Tool::Slot, false) => "Click the slot center.",
@@ -1080,6 +1181,7 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection, size: [
         return line_edit::paint(tab, s, mode, shape, projection);
     }
     let orange = sketch_faces::HIGHLIGHT_INK;
+    shape = constraints::paint(tab, s, shape, projection, orange);
     if let Some(start) = &s.start {
         let [x, y] = projection.screen(start.world);
         shape = shape
@@ -1103,6 +1205,43 @@ pub(super) fn paint(tab: &Tab, mut shape: Shape, projection: Projection, size: [
                     2.,
                     orange,
                 );
+            }
+        } else if matches!(s.tool, Some(Tool::Circle | Tool::Arc)) {
+            let path = if s.tool == Some(Tool::Circle) {
+                s.hover.as_ref().map(|end| {
+                    let [dx, dy] = slot_delta(start.local, end.local);
+                    (dx.hypot(dy), 0., std::f64::consts::TAU)
+                })
+            } else {
+                arc(s).map(|(a, b, cw)| {
+                    let [ux, uy] = slot_delta(start.local, a);
+                    let [vx, vy] = slot_delta(start.local, b);
+                    let from = uy.atan2(ux);
+                    let to = vy.atan2(vx);
+                    let tau = std::f64::consts::TAU;
+                    (
+                        ux.hypot(uy),
+                        from,
+                        if cw {
+                            -(from - to).rem_euclid(tau)
+                        } else {
+                            (to - from).rem_euclid(tau)
+                        },
+                    )
+                })
+            };
+            if let Some((radius, from, sweep)) = path {
+                let plane = plane(tab);
+                let path = (0..=48)
+                    .map(|i| {
+                        let angle = from + sweep * i as f64 / 48.;
+                        projection.screen(plane.world([
+                            start.local[0] + radius * angle.cos(),
+                            start.local[1] + radius * angle.sin(),
+                        ]))
+                    })
+                    .collect::<Vec<_>>();
+                shape = shape.stroke(path, 1.6, orange);
             }
         } else if let Some((center, width, length, angle)) = s.slot() {
             let plane = plane(tab);

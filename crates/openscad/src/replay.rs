@@ -51,6 +51,17 @@ pub fn plan(source: &str, path: Option<&Path>) -> Result<Vec<Step>, String> {
                         spans,
                     );
                 }
+                Drawing::Circle { fields: spans } => {
+                    add_fields(&mut fields, &prefix, ["X", "Y", "Radius"], spans);
+                }
+                Drawing::Arc { fields: spans, .. } => {
+                    add_fields(
+                        &mut fields,
+                        &prefix,
+                        ["X", "Y", "Start X", "Start Y", "End X", "End Y"],
+                        spans,
+                    );
+                }
                 Drawing::Line { ends, .. } => {
                     for (end, name) in ends.iter().zip(["Start", "End"]) {
                         match end {
@@ -88,10 +99,7 @@ pub fn plan(source: &str, path: Option<&Path>) -> Result<Vec<Step>, String> {
     }
     let mut features = model.features.iter().peekable();
     while let Some(feature) = features.next() {
-        let mut inputs: Vec<_> = model::inputs(feature).map(str::to_owned).collect();
-        if let Geometry::Extrude { sketch, .. } = &feature.geometry {
-            inputs.push(sketch.clone());
-        }
+        let inputs = model::inputs(feature).map(str::to_owned).collect();
         let mut outputs = vec![feature.binding.clone()];
         while features
             .peek()

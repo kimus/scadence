@@ -1,0 +1,33 @@
+// scadence-model:1
+const width = parameter(60, { label: "Bracket width", min: 32, max: 140, step: 1 });
+const profile = sketch({ drawings: {
+    bottom: line({ from: [0,0], to: [60,0] }),
+    right: line({ from: [60,0], to: [60,35] }),
+    top: line({ from: [60,35], to: [0,35] }),
+    left: line({ from: [0,35], to: [0,0] }),
+    h1: circle({ at: [12,15], radius: 4 }),
+    h2: circle({ at: [48,15], radius: 4 }),
+}, constraints: {
+    o: fixed({refs:["bottom.from"]}),
+    br: coincident({refs:["bottom.to","right.from"]}),
+    tr: coincident({refs:["right.to","top.from"]}),
+    tl: coincident({refs:["top.to","left.from"]}),
+    bl: coincident({refs:["left.to","bottom.from"]}),
+    horizontal: horizontal({refs:["bottom"]}),
+    parallel: parallel({refs:["top","bottom"]}),
+    square: perpendicular({refs:["right","bottom"]}),
+    vertical: vertical({refs:["left"]}),
+    width: length({refs:["bottom"],value:width}),
+    height: offsetY({refs:["bottom.from","left.from"],value:35}),
+    leftX: offsetX({refs:["bottom.from","h1.center"],value:12}),
+    rightX: offsetX({refs:["right.from","h2.center"],value:-12}),
+    leftY: offsetY({refs:["bottom.from","h1.center"],value:15}),
+    rightY: offsetY({refs:["right.from","h2.center"],value:15}),
+    radius: radius({refs:["h1"],value:4}),
+    matchRadius: equal({refs:["h1","h2"]}),
+}});
+const solid = extrude(profile.face({ paths: [
+    [["bottom.line","bottom.line@0","bottom.line@1"],["right.line","bottom.line@1","right.line@1"],["top.line","right.line@1","left.line@0"],["left.line","left.line@0","bottom.line@0"]],
+    [["h1.lower","h1.lower@1","h1.lower@0"],["h1.upper","h1.lower@0","h1.lower@1"]],
+    [["h2.lower","h2.lower@1","h2.lower@0"],["h2.upper","h2.lower@0","h2.lower@1"]],
+] }), { distance: 5 });

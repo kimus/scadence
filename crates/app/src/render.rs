@@ -486,6 +486,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn constraint_failure_retains_the_affected_body_but_refreshes_the_other_body() {
+        let bracket = include_str!("../../../examples/constrained-bracket.scadence");
+        let render = |bracket, size| {
+            scadence_openscad::render_model(
+                &format!("{bracket}\nconst other = box({{ at:[0,0,0], size:[{size},2,2] }});"),
+                None,
+            )
+            .result
+        };
+        let mut preview = PreviewResult::default();
+        preview.finish((1, (0, 0), 0, 0), render(bracket, 2));
+        let old_body = preview
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "solid")
+            .unwrap()
+            .1
+            .clone();
+        let conflict=bracket.replace("    radius: radius", "    impossible: offsetX({refs:[\"right.from\",\"h2.center\"],value:-13}),\n    radius: radius");
+        preview.finish((1, (0, 1), 0, 0), render(&conflict, 4));
+        assert!(preview.stale_bodies);
+        assert!(preview.step_issues["solid"].blocked);
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "solid" && Arc::ptr_eq(mesh, &old_body))
+        );
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "other" && mesh.positions.iter().any(|p| p[0] == 4.))
+        );
+        preview.finish((1, (0, 2), 0, 0), render(bracket, 4));
+        assert!(!preview.stale_bodies && preview.step_issues.is_empty());
+        assert!(
+            preview
+                .bodies
+                .iter()
+                .any(|(id, mesh)| id == "solid" && !Arc::ptr_eq(mesh, &old_body))
+        );
+    }
+
+    #[test]
     fn draft_work_does_not_change_the_committed_render_status() {
         let (_sender, receiver) = mpsc::channel();
         let mut render = Render {

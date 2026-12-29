@@ -146,6 +146,19 @@ impl LineEdit {
         else {
             return Err("Pick a standalone profile line.".into());
         };
+        if let Some(relation) = sketch.constraints.iter().find(|relation| {
+            relation.refs.iter().any(|reference| {
+                reference == &self.key
+                    || reference
+                        .split_once('.')
+                        .is_some_and(|(key, _)| key == self.key)
+            })
+        }) {
+            return Err(format!(
+                "Remove constraint {} before editing this line.",
+                relation.id
+            ));
+        }
         if self.split_start.is_some() && !matches!(sketch.container, Some((_, true))) {
             return Err(
                 "Splitting a line needs keyed drawings to keep existing references stable.".into(),
@@ -324,5 +337,20 @@ mod tests {
         ) + "\nconst solid = extrude(profile, { distance: 4 });";
         let result = edit.source_edit(&read(&source).unwrap(), "profile", &source);
         assert!(result.unwrap_err().contains("drives solid"));
+    }
+
+    #[test]
+    fn trim_cannot_retarget_a_constrained_endpoint() {
+        let source = source(concat!(
+            "edge: line({ from: [0,0], to: [12,0] }), ",
+            "crossing: line({ from: [9,-4], to: [9,4] })"
+        ))
+        .replace(
+            " } });",
+            " }, constraints: { anchor: fixed({ refs: [\"edge.to\"] }) } });",
+        );
+        let edit = trim(&topology(&source), 11.).unwrap().unwrap();
+        let result = edit.source_edit(&read(&source).unwrap(), "profile", &source);
+        assert!(result.unwrap_err().contains("constraint anchor"));
     }
 }

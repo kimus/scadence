@@ -218,6 +218,7 @@ pub(super) fn present(
 fn drawing_frames(drawing: &model::Drawing) -> usize {
     match drawing {
         model::Drawing::Line { .. } => 30,
+        model::Drawing::Circle { .. } | model::Drawing::Arc { .. } => 48,
         model::Drawing::Rectangle { .. } | model::Drawing::Slot { .. } => 96,
     }
 }
@@ -227,6 +228,8 @@ fn drawing_tool(drawing: &model::Drawing) -> Tool {
         model::Drawing::Line { .. } => Tool::Line,
         model::Drawing::Rectangle { .. } => Tool::Rectangle,
         model::Drawing::Slot { .. } => Tool::Slot,
+        model::Drawing::Circle { .. } => Tool::Circle,
+        model::Drawing::Arc { .. } => Tool::Arc,
     }
 }
 
@@ -295,11 +298,12 @@ fn show_sketch(
     let mut previous = None;
     for (drawing, key) in sketch.drawings.iter().zip(&sketch.keys) {
         let line = matches!(drawing, model::Drawing::Line { .. });
-        let Some(points) = (if line { open.next() } else { closed.next() }) else {
+        let is_open = line || matches!(drawing, model::Drawing::Arc { .. });
+        let Some(points) = (if is_open { open.next() } else { closed.next() }) else {
             return;
         };
         let mut path = points.clone();
-        if !line {
+        if !is_open {
             path.extend(points.first().copied());
         }
         let tool = drawing_tool(drawing);
@@ -330,6 +334,20 @@ fn show_sketch(
         let get = |field| drawing_dimension(step, key, field);
         match drawing {
             model::Drawing::Line { .. } => show_line(tab, outline.plane, drawing, &path, progress),
+            model::Drawing::Circle { .. } | model::Drawing::Arc { .. } => {
+                modeling::workspace::replay_sketch(
+                    tab,
+                    outline.plane,
+                    Some(drawing),
+                    None,
+                    None,
+                    Default::default(),
+                );
+                let count = 1 + (path.len().saturating_sub(1) as f64 * progress) as usize;
+                tab.movie_visual
+                    .strokes
+                    .push(path.into_iter().take(count).collect());
+            }
             model::Drawing::Rectangle { .. } => {
                 if let (Some(x), Some(y), Some(width), Some(height)) =
                     (get("X"), get("Y"), get("Width"), get("Height"))

@@ -225,18 +225,7 @@ fn evaluate_model(
             .try_into()
             .map_err(|_| "Invalid sketch origin")?;
             let [x, y, _] = origin;
-            let evaluated = model::face::geometry(sketch, source, |fields| {
-                sketch_values(&parameters, fields, resolver, directory)
-            })?;
             let plane = sketch.basis(origin);
-            if sketch.attachment.is_none()
-                && let Some((true, path)) = sketch
-                    .single_profile()
-                    .and_then(|i| evaluated.outlines.get(i))
-                && let Some(bounds) = model::face::rectangle_bounds(path, [x, y])
-            {
-                rectangular_sketches.insert(sketch.item.id.as_str(), bounds);
-            }
             let mut outline = SketchOutline {
                 id: sketch.item.id.clone(),
                 plane,
@@ -249,7 +238,35 @@ fn evaluate_model(
                 open_lines: vec![],
                 topology: None,
                 topology_error: None,
+                constraints: None,
             };
+            let evaluated = match model::face::geometry(sketch, source, |fields| {
+                sketch_values(&parameters, fields, resolver, directory)
+            }) {
+                Ok(geometry) => geometry,
+                Err(message) if !sketch.constraints.is_empty() => {
+                    solid.step_issues.insert(
+                        sketch.item.id.clone(),
+                        StepIssue {
+                            blocked: false,
+                            message,
+                        },
+                    );
+                    // Keep the plane available for repair without exposing invalid geometry.
+                    solid.outline.push(outline);
+                    continue;
+                }
+                Err(message) => return Err(message),
+            };
+            if sketch.attachment.is_none()
+                && let Some((true, path)) = sketch
+                    .single_profile()
+                    .and_then(|i| evaluated.outlines.get(i))
+                && let Some(bounds) = model::face::rectangle_bounds(path, [x, y])
+            {
+                rectangular_sketches.insert(sketch.item.id.as_str(), bounds);
+            }
+            outline.constraints = evaluated.constraints;
             for (closed, path) in evaluated.outlines {
                 let line = path
                     .into_iter()
@@ -1108,6 +1125,7 @@ pub struct SketchOutline {
     pub open_lines: Vec<Vec<[f32; 3]>>,
     pub topology: Option<model::face::Topology>,
     pub topology_error: Option<String>,
+    pub constraints: Option<model::sketch_constraints::Report>,
 }
 
 #[derive(Debug)]
@@ -1162,6 +1180,17 @@ fn treatment_pairs<'a>(
         }
     }
     pairs
+}
+
+/// Check a proposed source edit without rebuilding solid bodies.
+pub fn check_sketch_constraints(source: &str, id: &str) -> Result<(), String> {
+    let model = model::read(source)?;
+    let sketch = model.sketch(id).ok_or("Missing sketch")?;
+    let parameters = model.parameter_source(source);
+    model::face::geometry(sketch, source, |fields| {
+        sketch_values(&parameters, fields, &NullResolver, "")
+    })
+    .map(|_| ())
 }
 
 fn sketch_values(

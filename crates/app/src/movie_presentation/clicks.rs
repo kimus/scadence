@@ -8,6 +8,8 @@ pub(crate) enum Tool {
     Line,
     Rectangle,
     Slot,
+    Circle,
+    Arc,
     Solids,
     Box,
     Extrude,
@@ -27,6 +29,8 @@ impl Tool {
             Self::Line => Some("model-sketch-line"),
             Self::Rectangle => Some("model-rectangle"),
             Self::Slot => Some("model-slot"),
+            Self::Circle => Some("model-circle"),
+            Self::Arc => Some("model-arc"),
             _ => None,
         }
     }
