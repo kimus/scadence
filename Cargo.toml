@@ -27,6 +27,14 @@ scadence-openscad = { path = "crates/openscad" }
 scadence-viewport = { path = "crates/viewport" }
 scadence-workspace = { path = "crates/workspace" }
 
+# SolidCraft v0.77.0 targets this unreleased naga revision.
+[patch.crates-io]
+naga = { git = "https://github.com/gfx-rs/wgpu", rev = "b658cd09d1bbf66c65bd7cdcbd74647982ed9930" }
+
+# The linked CAD kernel makes full debug info too large for ordinary development builds.
+[profile.dev]
+debug = 0
+
 # Keep the macOS debug binary below ld's compact-unwind offset limit without disabling unwinding.
 [profile.dev.package.rune-runtime]
 opt-level = "s"
@@ -39,6 +47,22 @@ opt-level = "s"
 opt-level = 2
 
 [profile.dev.package.scadence-openscad]
+opt-level = 2
+
+# Use SolidCraft's development optimization level on the geometry hot path.
+[profile.dev.package.solidcore-blend]
+opt-level = 2
+
+[profile.dev.package.solidcore-kernel]
+opt-level = 2
+
+[profile.dev.package.solidcore-nurbs]
+opt-level = 2
+
+[profile.dev.package.solidcore-ops]
+opt-level = 2
+
+[profile.dev.package.solidcore-tess]
 opt-level = 2
 
 # Keep the per-pixel RGBA-to-BGRA conversion fast in local movie exports.

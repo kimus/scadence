@@ -81,6 +81,7 @@ pub struct Draft {
 struct PreviewMesh {
     version: u64,
     mesh: DraftMesh,
+    solidcraft: Option<crate::solidcraft::PreviewEngine>,
     replaced_neighbor: Option<String>,
     walls: Vec<model::SketchWall>,
     slots: Vec<model::MoveSlot>,
@@ -679,6 +680,27 @@ pub fn preview_token(tab: &Tab) -> Option<u64> {
     draft.distance.map(|_| draft.version)
 }
 
+pub fn solidcraft_draft_body(tab: &Tab) -> Option<&str> {
+    let draft = current(tab)?;
+    let Input::Solid { faces, moving, .. } = &draft.input else {
+        return None;
+    };
+    let [face] = faces.as_slice() else {
+        return None;
+    };
+    let distance = draft.distance?;
+    let eligible = if *moving {
+        distance != 0. && face.reference.starts_with('"')
+    } else {
+        distance > 0.
+            && face.reference.starts_with("face(")
+            && draft
+                .result()
+                .is_none_or(|(_, mode)| mode.operation().is_none())
+    };
+    eligible.then(|| draft.result_id())
+}
+
 pub fn candidate(tab: &Tab) -> Option<String> {
     let draft = current(tab)?;
     let mut source = tab.document.edit.text.clone();
@@ -700,6 +722,7 @@ pub fn publish(
     version: u64,
     output: Result<Rendered, String>,
     geometry: Option<Arc<Geometry>>,
+    solidcraft: Option<crate::solidcraft::PreviewEngine>,
 ) {
     if preview_token(tab) != Some(version) {
         return;
@@ -754,6 +777,7 @@ pub fn publish(
             draft.preview = Some(PreviewMesh {
                 version,
                 mesh,
+                solidcraft,
                 replaced_neighbor,
                 walls,
                 slots,
@@ -1260,7 +1284,15 @@ fn distance_overlay(
         .overlaps
         .as_ref()
         .is_some_and(|bodies| bodies.len() > 1)
-        .then_some("Several bodies overlap. The resize will stay separate."));
+        .then_some("Several bodies overlap. The resize will stay separate."))
+    .or_else(|| {
+        draft
+            .preview
+            .as_ref()
+            .filter(|preview| preview.version == draft.version)
+            .and_then(|preview| preview.solidcraft)
+            .map(crate::solidcraft::PreviewEngine::draft_status)
+    });
     if let Some(error) = error {
         controls = controls.child(
             text(error)
@@ -1282,7 +1314,7 @@ mod tests {
             let (_, mesh) = rendered.bodies.iter().find(|(body, _)| body == id)?;
             Some(Arc::new(Geometry::new(mesh, false, false)))
         });
-        publish(tab, version, output, geometry);
+        publish(tab, version, output, geometry, None);
     }
 
     #[test]

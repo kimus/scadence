@@ -83,7 +83,11 @@ impl Session {
     fn start(source: String, path: Option<PathBuf>) -> Result<State, String> {
         let document = Document::replay_snapshot(&source, path.clone());
         let model = scadence_openscad::model::read(&source)?;
-        let replay = Replay::new(source, path)?;
+        let replay = if crate::solidcraft::preferred() {
+            Replay::new_from_source(source, path)?
+        } else {
+            Replay::new(source, path)?
+        };
         if replay.steps().is_empty() {
             return Err(format!("{} has no modeling history", document.name()));
         }
@@ -244,7 +248,16 @@ impl Session {
 
     fn stage(&mut self) {
         if self.staged.is_none() {
-            match self.replay.advance() {
+            let next = self.replay.advance_with(|source, path, step| {
+                let snapshot = step.map_or(source, |step| &source[..step.declaration.end]);
+                crate::solidcraft::finished(snapshot, || match step {
+                    Some(step) => {
+                        scadence_openscad::replay::render_boundary(source, path, step).result
+                    }
+                    None => scadence_openscad::render_model(source, path).result,
+                })
+            });
+            match next {
                 Some(Ok(render)) => self.staged = Some(render),
                 Some(Err(error)) => {
                     self.error.replace(Some(error));
@@ -483,19 +496,19 @@ mod tests {
         assert_eq!(tab.movie_visual.highlights, expected);
         movie.poll(tab, time(movie, 11, 0.4));
         let crate::movie_presentation::Selection::Edges(openings) = &movie.selection else {
-            panic!("expected selectable slot fillets on the sketch-based pegboard");
+            panic!("expected selectable slot chamfers on the sketch-based pegboard");
         };
         assert_eq!(openings.len(), 50);
-        let fillet = movie.cues[11];
+        let chamfer = movie.cues[11];
         let (_, tail) = click_frames(&movie.replay.steps()[11]);
-        movie.poll(tab, seconds(fillet.start + fillet.action - tail + 8));
+        movie.poll(tab, seconds(chamfer.start + chamfer.action - tail + 8));
         assert!(
             tab.movie_visual
                 .click
                 .as_ref()
-                .is_some_and(|click| click.tool == Tool::Fillet)
+                .is_some_and(|click| click.tool == Tool::Chamfer)
         );
-        movie.poll(tab, seconds(fillet.start + fillet.action - 1));
+        movie.poll(tab, seconds(chamfer.start + chamfer.action - 1));
         assert!(modeling::edge_treatment::active(tab));
         let finale = movie.finale;
         movie.poll(tab, seconds(finale + ORBIT / 2));
@@ -597,7 +610,7 @@ const sketch_1 = sketch({ drawings: {
             panic!("expected authored slot rims");
         };
         assert_eq!(openings.len(), 50);
-        assert!(tab.movie_visual.highlights.len() < openings.iter().map(Vec::len).sum());
+        assert!(tab.movie_visual.highlights.len() < openings.iter().map(Vec::len).sum::<usize>());
     }
 
     #[test]

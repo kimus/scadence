@@ -10,6 +10,7 @@ mod movie_presentation;
 mod preview;
 mod render;
 mod solid_mesh;
+mod solidcraft;
 mod tabs;
 mod view_cube;
 mod welcome;

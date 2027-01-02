@@ -31,6 +31,7 @@ extension on the command line:
 scadence export examples/pegboard-finished.scadence --output pegboard.stl
 scadence export examples/pegboard-finished.scadence --output pegboard.3mf
 scadence export examples/pegboard-finished.scadence --output pegboard.scad
+scadence export examples/pegboard-finished.scadence --output pegboard.sc
 scadence export pegboard.scad --output imported.scadence
 ```
 
@@ -39,10 +40,15 @@ scadence export pegboard.scad --output imported.scadence
 | `.scadence` | `.stl` | Binary STL triangles. Coordinates are in millimeters, but STL does not store units. |
 | `.scadence` | `.3mf` | Separately named build objects with explicit millimeter units. |
 | `.scadence` | `.scad` | Self-contained geometry for stock OpenSCAD, not editable feature history. |
+| `.scadence` | `.sc` | Native SolidCraft design with translated solid features, for opening in SolidCraft.app. |
 | `.scad` | `.scadence` | One imported body with embedded geometry; no original source or sidecar files are needed to reopen it. |
 
-Native export includes only the visible finished solids, not sketches, hidden
-cutters, or bodies consumed by later operations. Desktop export uses the active
+Geometry exports include only the visible finished solids, not sketches, hidden
+cutters, or bodies consumed by later operations. A SolidCraft design export
+keeps the translated timeline and hides tool bodies. It omits the saved-model
+cache so SolidCraft.app evaluates the timeline when it opens. The file is not a
+round-trip copy of `.scadence`: standalone sketches and source constraints are
+not transferred, and embedded meshes are not supported. Desktop export uses the active
 buffer, including valid unsaved edits; converting an OpenSCAD tab also uses its
 active Customize settings. The CLI uses the settings in the source file.
 

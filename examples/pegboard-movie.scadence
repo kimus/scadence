@@ -20,7 +20,7 @@ const result_1 = subtract(body_1, pattern_4);
 
 const result_2 = subtract(result_1, pattern_3);
 const body_4 = chamfer(result_2, { rim: { face: "top", loop: "outer" }, distance: 1 });
-const body_5 = fillet(body_4, { radius: 0.6, rims: [
+const body_5 = chamfer(body_4, { distance: 0.6, rims: [
     { cut: result_1, index: [0, 0] }, { cut: result_1, index: [0, 1] }, { cut: result_1, index: [0, 2] }, { cut: result_1, index: [0, 3] }, { cut: result_1, index: [0, 4] },
     { cut: result_1, index: [1, 0] }, { cut: result_1, index: [1, 1] }, { cut: result_1, index: [1, 2] }, { cut: result_1, index: [1, 3] }, { cut: result_1, index: [1, 4] },
     { cut: result_1, index: [2, 0] }, { cut: result_1, index: [2, 1] }, { cut: result_1, index: [2, 2] }, { cut: result_1, index: [2, 3] }, { cut: result_1, index: [2, 4] },

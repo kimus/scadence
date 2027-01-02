@@ -5,12 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["solidcraft"]
+solidcraft = ["dep:solidcraft-engine", "dep:solidcraft-engine-app", "dep:serde", "dep:sha2"]
+
 [dependencies]
+solidcraft-engine = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26", default-features = false, optional = true }
+solidcraft-engine-app = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26", optional = true }
 bytemuck = "1"
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-gpu.workspace = true
 rune-kit-core = { workspace = true, features = ["shell-layout", "menu"] }
 same-file = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
+sha2 = { version = "0.11", optional = true }
 scadence-language.workspace = true
 scadence-movie-encoder = { path = "../movie-encoder" }
 scadence-openscad.workspace = true
@@ -18,7 +27,4 @@ scadence-viewport.workspace = true
 scadence-workspace.workspace = true
 tempfile = "3"
 zip = { version = "9", default-features = false }
-
-[dev-dependencies]
-serde_json = "1"
 

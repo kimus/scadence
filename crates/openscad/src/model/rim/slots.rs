@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SlotEnd {
     Start,
     End,
@@ -22,19 +22,26 @@ impl SlotEnd {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlotRimRef {
     pub origin: SlotOrigin,
     pub end: Option<SlotEnd>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SlotOrigin {
     Cut { binding: String, index: [u32; 2] },
     Sketch { extrusion: String, drawing: String },
 }
 
 impl SlotRimRef {
+    pub fn sketch_drawing(&self) -> Option<&str> {
+        match &self.origin {
+            SlotOrigin::Sketch { drawing, .. } => Some(drawing),
+            SlotOrigin::Cut { .. } => None,
+        }
+    }
+
     pub fn source(&self) -> String {
         let end = self
             .end
@@ -50,7 +57,7 @@ impl SlotRimRef {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SlotRim {
     pub reference: SlotRimRef,
     pub center: [f64; 2],
@@ -130,6 +137,44 @@ impl SlotRim {
             .sum();
         let perimeter = 4. * self.half + 64. * self.radius * (std::f64::consts::PI / 32.).sin();
         (length - perimeter).abs() <= 128. * tolerance
+    }
+
+    /// Select only exact edge paths that cover the complete chosen opening or end.
+    pub fn edge_indices(&self, edges: &[Vec<[f64; 3]>]) -> Option<Vec<usize>> {
+        let tolerance = (self.radius * 1e-5).max(1e-6);
+        let end = self.reference.end;
+        let mut picked = Vec::new();
+        let mut segments = Vec::new();
+        let mut endpoints = Vec::new();
+        for (index, edge) in edges.iter().enumerate() {
+            if edge.len() >= 2
+                && edge
+                    .windows(2)
+                    .all(|p| self.contains_edge(end, [p[0], p[1]], tolerance))
+            {
+                picked.push(index);
+                endpoints.extend([edge[0], edge[edge.len() - 1]]);
+                segments.extend(edge.windows(2).map(|p| [p[0], p[1]]));
+            }
+        }
+        let length: f64 = segments
+            .iter()
+            .map(|[a, b]| (a[0] - b[0]).hypot(a[1] - b[1]))
+            .sum();
+        let complete = if let Some(end) = end {
+            self.matches_end(end, segments.iter().copied(), tolerance)
+        } else {
+            let ideal = 4. * self.half + 2. * std::f64::consts::PI * self.radius;
+            let closed = endpoints.iter().all(|a| {
+                endpoints
+                    .iter()
+                    .filter(|b| (0..3).all(|i| (a[i] - b[i]).abs() <= tolerance))
+                    .count()
+                    == 2
+            });
+            closed && (length - ideal).abs() <= ideal * 0.02
+        };
+        (complete && !picked.is_empty()).then_some(picked)
     }
 
     pub fn contains_edge(&self, end: Option<SlotEnd>, edge: [[f64; 3]; 2], tolerance: f64) -> bool {

@@ -33,6 +33,7 @@ pub struct Geometry {
     bounds: Option<Bounds>,
     tolerance: f64,
     triangle_patch: Vec<Option<usize>>,
+    native_faces: BTreeMap<usize, String>,
     triangles: Vec<Triangle>,
     index: Vec<usize>,
     nodes: Vec<Node>,
@@ -266,6 +267,7 @@ fn smooth_normals(
     welded: &[usize],
     indices: &[u32],
     creases: &BTreeSet<[usize; 2]>,
+    box_planes: &[bool],
 ) -> Option<Vec<[[f32; 3]; 3]>> {
     let shallow = |a: usize, b: usize| dot(triangles[a].normal, triangles[b].normal) >= SMOOTH_COS;
     if !adjacency.iter().any(|(edge, faces)| {
@@ -308,12 +310,22 @@ fn smooth_normals(
             }
         }
     }
+    // A tangent blend should meet an exterior flat face at the face normal, not tilt
+    // the corners of its large triangles and interpolate that tilt across the plane.
+    for (i, triangle) in triangles.iter().enumerate().filter(|(i, _)| box_planes[*i]) {
+        for j in 0..3 {
+            sums[root(&mut parents, i * 3 + j)] = triangle.normal;
+        }
+    }
     Some(
         triangles
             .iter()
             .enumerate()
             .map(|(i, triangle)| {
                 std::array::from_fn(|j| {
+                    if box_planes[i] {
+                        return triangle.normal.map(|n| n as f32);
+                    }
                     let sum = sums[root(&mut parents, i * 3 + j)];
                     let len = dot(sum, sum).sqrt();
                     if len > 0. {
@@ -465,6 +477,10 @@ impl Geometry {
                 })
                 .collect()
         };
+        let box_planes: Vec<_> = triangles
+            .iter()
+            .map(|&triangle| on_box_plane(triangle, bounds, tolerance))
+            .collect();
         let smooth_normals = smooth_normals(
             &triangles,
             &planar,
@@ -472,6 +488,7 @@ impl Geometry {
             &vertices,
             &mesh.indices,
             &creases,
+            &box_planes,
         );
         let curved = cylinders::groups(
             &triangles,
@@ -485,8 +502,7 @@ impl Geometry {
         // cylinders are corner blends, not independent triangle faces.
         let mut rounded = curved.clone();
         if filleted_box {
-            let is_corner =
-                |i: usize| !curved[planar[i]] && !on_box_plane(triangles[i], bounds, tolerance);
+            let is_corner = |i: usize| !curved[planar[i]] && !box_planes[i];
             for (edge, faces) in &adjacency {
                 if let &[a, b] = faces.as_slice()
                     && !creases.contains(edge)
@@ -684,6 +700,7 @@ impl Geometry {
             bounds,
             tolerance,
             triangle_patch,
+            native_faces: BTreeMap::new(),
             triangles,
             index,
             nodes,
@@ -993,6 +1010,39 @@ impl Geometry {
             area += dot(n, n).sqrt() * 0.5;
         }
         (area - width * height).abs() <= width * height * 1e-5
+    }
+
+    /// A patch is identifiable only if all of its triangles name the same exact face.
+    pub fn bind_native_faces(&mut self, names: &[String]) {
+        for (index, patch) in self
+            .patches
+            .iter()
+            .enumerate()
+            .filter(|(_, patch)| patch.selectable)
+        {
+            let triangles =
+                &self.order[patch.vertices.start as usize / 3..patch.vertices.end as usize / 3];
+            if let Some(name) = triangles.first().and_then(|triangle| names.get(*triangle))
+                && triangles
+                    .iter()
+                    .all(|triangle| names.get(*triangle) == Some(name))
+            {
+                self.native_faces.insert(index, name.clone());
+            }
+        }
+    }
+
+    pub fn native_face(&self, patch: usize) -> Option<&str> {
+        self.native_faces.get(&patch).map(String::as_str)
+    }
+
+    pub fn patch_for_native_face(&self, name: &str) -> Option<usize> {
+        let mut matches = self
+            .native_faces
+            .iter()
+            .filter(|(_, candidate)| *candidate == name);
+        let (&patch, _) = matches.next()?;
+        matches.next().is_none().then_some(patch)
     }
 
     /// Call only for a body whose source describes an axis-aligned box.
@@ -1378,6 +1428,35 @@ fn build_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filleted_slot_rims_keep_the_pegboard_top_flat() {
+        let source = include_str!("../../../examples/pegboard-movie.scadence").replace(
+            "chamfer(body_4, { distance: 0.6, rims:",
+            "fillet(body_4, { radius: 0.6, rims:",
+        );
+        let rendered = scadence_openscad::render_model(&source, None)
+            .result
+            .unwrap();
+        assert!(rendered.step_issues.is_empty());
+        let mesh = &rendered
+            .bodies
+            .iter()
+            .find(|(id, _)| id == "body_1")
+            .unwrap()
+            .1;
+        let body = Geometry::new(mesh, false, true);
+        let normals = body.smooth_normals.as_ref().unwrap();
+        let mut top = 0;
+        for (tri, normals) in body.triangles.iter().zip(normals) {
+            if tri.points.iter().all(|p| p[2] == 4.) {
+                assert_eq!(*normals, [[0., 0., 1.]; 3]);
+                top += 1;
+            }
+        }
+        assert!(top > 100, "expected the perforated top");
+        assert!(normals.iter().any(|corners| corners[0] != corners[1]));
+    }
 
     #[test]
     fn short_surface_probes_keep_nearby_faces_and_reject_misses() {

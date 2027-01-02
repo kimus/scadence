@@ -5,7 +5,7 @@ pub type Point = [f64; 2];
 pub type Boundary = Vec<Vec<[String; 3]>>;
 
 mod line_edit;
-pub use line_edit::{LineEdit, LineEditMode, delete_lines};
+pub use line_edit::{LineEdit, LineEditMode, LineEditScalars, delete_lines, delete_lines_with};
 const EPS: f64 = 1e-7;
 
 pub(super) fn read_selection(arg: Tokens<'_>) -> Result<Option<(Range<usize>, Boundary)>, String> {

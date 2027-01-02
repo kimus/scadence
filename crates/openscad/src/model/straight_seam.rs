@@ -2,7 +2,7 @@ use scadence_viewport::Mesh;
 
 use super::*;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SeamRef {
     BoxSide(BoxFace),
     Sketch {
@@ -47,7 +47,7 @@ impl SeamRef {
 
 type Point = [f64; 3];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StraightSeam {
     pub reference: SeamRef,
     pub ends: [Point; 2],
@@ -245,7 +245,7 @@ pub(crate) fn box_candidates([x, y, z, w, depth, h, radius]: [f64; 7]) -> Vec<St
 impl StraightSeam {
     /// Match the interval shared by the two source-backed faces. A cut
     /// that leaves multiple fragments must not redirect the edit to one.
-    pub(crate) fn resolve_on_mesh(&mut self, mesh: &Mesh) -> bool {
+    pub fn resolve_on_mesh(&mut self, mesh: &Mesh) -> bool {
         let [a, b] = self.ends;
         let along = sub(b, a);
         let length = dot(along, along).sqrt();

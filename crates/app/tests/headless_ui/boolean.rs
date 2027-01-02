@@ -47,7 +47,7 @@ fn assert_role(view: &Tree, op: &str, body: &str, target: bool) {
     ignore = "headless GPU workflow verified on macOS"
 )]
 fn boolean_roles_and_multi_target_preview() {
-    boolean_workflow(BOXES, false);
+    boolean_workflow(BOXES, false, false);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn boolean_roles_and_multi_target_preview() {
     ignore = "headless GPU workflow verified on macOS"
 )]
 fn boolean_roles_on_angled_prisms() {
-    boolean_workflow(ANGLES, true);
+    boolean_workflow(ANGLES, true, false);
 }
 
 #[test]
@@ -90,13 +90,50 @@ fn shallow_sketch_walls_and_shared_edge_are_pickable() {
     }
 }
 
-fn boolean_workflow(source: &str, angled: bool) {
+#[cfg(all(target_os = "macos", feature = "solidcraft"))]
+#[test]
+#[ignore = "strict backend test"]
+fn solidcraft_strict_boolean_boxes() {
+    boolean_workflow(BOXES, false, true);
+}
+
+#[cfg(all(target_os = "macos", feature = "solidcraft"))]
+#[test]
+#[ignore = "strict backend test"]
+fn solidcraft_strict_boolean_angled_prisms() {
+    boolean_workflow(ANGLES, true, true);
+}
+
+fn boolean_workflow(source: &str, angled: bool, strict: bool) {
     let ui = Headless::new();
+    let run = |name: &str, events: &[Value], seconds: f64| {
+        if !strict {
+            return ui.run(name, events, seconds);
+        }
+        let stretch = 1.35;
+        let events: Vec<_> = events
+            .iter()
+            .cloned()
+            .map(|mut event| {
+                event["t"] = json!(event["t"].as_f64().unwrap() * stretch);
+                event
+            })
+            .collect();
+        ui.capture(
+            name,
+            &events,
+            seconds * stretch,
+            Capture {
+                solidcraft_strict: true,
+                ..Capture::default()
+            },
+        )
+    };
     let model = ui.path("subtract.scadence");
     fs::write(&model, source).unwrap();
     let opened = open(&model);
     let start = with(&opened, [tap(0.93, "model-item-body")]);
-    let one = ui.run("one-body", &start, 1.30);
+    let one = run("one-body", &start, 1.30);
     assert_eq!(one.item("model-solid-selection")["text"], "1 body");
     one.item("model-subtract");
 
@@ -109,11 +146,11 @@ fn boolean_workflow(source: &str, angled: bool) {
             json!({"t":1.48,"hold":""}),
         ],
     );
-    let picked = ui.run("two-bodies", &both, 1.75);
+    let picked = run("two-bodies", &both, 1.75);
     assert_eq!(picked.item("model-solid-selection")["text"], "2 bodies");
     picked.item("model-subtract");
     for op in ["subtract", "intersect"] {
-        let roles = ui.run(
+        let roles = run(
             &format!("{op}-default-roles"),
             &with(&both, [tap(1.72, &format!("model-{op}"))]),
             2.75,
@@ -143,7 +180,7 @@ fn boolean_workflow(source: &str, angled: bool) {
             click(2.38, frame.screen(cutter)),
         ],
     );
-    let staged = ui.run("preview-subtract", &preview, 3.30);
+    let staged = run("preview-subtract", &preview, 3.30);
     staged.item("model-subtract-preview");
     assert_role(&staged, "subtract", "body_1", true);
     assert_role(&staged, "subtract", "body_2", false);
@@ -157,15 +194,15 @@ fn boolean_workflow(source: &str, angled: bool) {
                 tap(2.28, "model-subtract-marker-body_2"),
             ],
         );
-        let promoted = ui.run("promote-cutter", &promote, 3.12);
+        let promoted = run("promote-cutter", &promote, 3.12);
         assert_role(&promoted, "subtract", "body_1", true);
         assert_role(&promoted, "subtract", "body_2", true);
         assert!(promoted.find("model-subtract-preview").is_none());
         let add = with(&promote, [click(3.18, frame.screen([13., 12., 16.]))]);
-        let batch = ui.run("add-cutter-to-multiple-targets", &add, 4.05);
+        let batch = run("add-cutter-to-multiple-targets", &add, 4.05);
         assert_role(&batch, "subtract", "body_3", false);
         batch.item("model-subtract-preview");
-        let demoted = ui.run(
+        let demoted = run(
             "demote-target",
             &with(
                 &add,
@@ -179,7 +216,7 @@ fn boolean_workflow(source: &str, angled: bool) {
         assert_role(&demoted, "subtract", "body_1", false);
         assert_role(&demoted, "subtract", "body_2", true);
         assert!(demoted.find("model-subtract-marker-body_3").is_none());
-        ui.run(
+        run(
             "apply-multiple-targets",
             &with(
                 &add,
@@ -202,10 +239,10 @@ fn boolean_workflow(source: &str, angled: bool) {
                 tap(2.44, "model-intersect-target-body_2"),
             ],
         );
-        let switched = ui.run("swap-intersect-roles", &swap, 3.20);
+        let switched = run("swap-intersect-roles", &swap, 3.20);
         assert_role(&switched, "intersect", "body_2", true);
         assert_role(&switched, "intersect", "body_1", false);
-        ui.run(
+        run(
             "apply-intersect",
             &with(
                 &swap,
@@ -221,14 +258,14 @@ fn boolean_workflow(source: &str, angled: bool) {
         fs::write(&model, source).unwrap();
     }
 
-    let cancelled = ui.run(
+    let cancelled = run(
         "cancel-preview",
         &with(&preview, [key(3.35, "Escape"), menu(3.73, "file-save")]),
         4.17,
     );
     assert!(cancelled.find("model-subtract-preview").is_none());
     assert_eq!(fs::read_to_string(&model).unwrap(), source);
-    let done = ui.run(
+    let done = run(
         "commit-subtract",
         &with(
             &preview,
@@ -244,17 +281,17 @@ fn boolean_workflow(source: &str, angled: bool) {
     assert!(done.rendered());
     if !angled {
         fs::write(&model, source).unwrap();
-        let kept = ui.run(
+        let kept = run(
             "keep-removed",
             &with(
                 &preview,
                 [
                     tap(3.35, "model-subtract-keep"),
-                    tap(4.20, "model-subtract-apply"),
-                    menu(4.80, "file-save"),
+                    tap(if strict { 5.35 } else { 4.20 }, "model-subtract-apply"),
+                    menu(if strict { 6.05 } else { 4.80 }, "file-save"),
                 ],
             ),
-            5.35,
+            if strict { 6.70 } else { 5.35 },
         );
         assert!(
             fs::read_to_string(model)

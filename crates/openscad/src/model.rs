@@ -26,6 +26,7 @@ mod fillet;
 mod fillet_tests;
 mod imported;
 pub use imported::ImportedMesh;
+pub(super) mod numeric;
 mod parameter;
 pub use parameter::Parameter;
 mod pattern;
@@ -595,7 +596,7 @@ pub fn read_through(source: &str, through: usize) -> Result<Model, String> {
     Ok(model)
 }
 
-pub(super) fn inputs(feature: &Feature) -> impl Iterator<Item = &str> {
+pub fn inputs(feature: &Feature) -> impl Iterator<Item = &str> {
     let [a, b] = match &feature.geometry {
         Geometry::Split { target, plane, .. } => [
             Some(target.as_str()),
@@ -718,6 +719,13 @@ impl Model {
                 .declaration
                 .clone()
         })
+    }
+
+    /// Scalar bindings in declaration order, with ranges in the original model source.
+    pub fn scalar_bindings(&self) -> impl Iterator<Item = (&str, Range<usize>)> {
+        self.parameters
+            .iter()
+            .map(|(name, range)| (name.as_str(), range.clone()))
     }
 
     pub fn sketch(&self, id: &str) -> Option<&Sketch> {
@@ -1198,7 +1206,7 @@ impl<'a> Tokens<'a> {
         let value = self.text();
         if value.contains(['\n', '\r'])
             || ["++", "--", "//", "/*"].iter().any(|op| value.contains(op))
-            || openrscad_syntax::parse(&format!("value = ({value});")).is_err()
+            || numeric::parse(self.items, |name| variables.contains(name).then_some(1.)).is_none()
         {
             return Err("Expected a single numeric expression");
         }

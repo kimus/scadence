@@ -92,6 +92,7 @@ fn format_name(format: Format) -> &'static str {
         Format::OpenScad => "OpenSCAD",
         Format::Stl => "STL",
         Format::ThreeMf => "3MF",
+        Format::SolidCraft => "SolidCraft Design",
     }
 }
 

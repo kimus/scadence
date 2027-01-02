@@ -10,6 +10,8 @@ mod face_references;
 mod pegboard;
 #[path = "headless_ui/sketch_edits.rs"]
 mod sketch_edits;
+#[path = "headless_ui/solidcraft.rs"]
+mod solidcraft;
 
 use std::{
     fs::{self, File},
@@ -41,6 +43,9 @@ struct Capture<'a> {
     size: Option<[u32; 2]>,
     input: Option<&'a Path>,
     empty_path: bool,
+    solidcraft: Option<&'a Path>,
+    solidcraft_native: bool,
+    solidcraft_strict: bool,
 }
 
 impl Headless {
@@ -96,8 +101,18 @@ impl Headless {
         let fps = if capture.movie.is_some() { 30 } else { 60 };
         let frames = (seconds * f64::from(fps)) as u32;
         let mut command = Command::new(env!("CARGO_BIN_EXE_scadence"));
+        command.env("XDG_CACHE_HOME", self.path("cache"));
         if capture.empty_path {
             command.env("PATH", "");
+        }
+        if let Some(path) = capture.solidcraft {
+            command.env("SCADENCE_SOLIDCRAFT_CLI", path);
+        }
+        if capture.solidcraft_native {
+            command.env("SCADENCE_SOLIDCRAFT_NATIVE", "1");
+        }
+        if capture.solidcraft_strict {
+            command.env("SCADENCE_SOLIDCRAFT_STRICT", "1");
         }
         if let Some(input) = capture.input {
             command.arg(input);

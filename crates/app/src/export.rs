@@ -23,12 +23,19 @@ pub(crate) enum Format {
     OpenScad,
     Stl,
     ThreeMf,
+    SolidCraft,
 }
 
 const CONVERSIONS: &[(Format, &[Format])] = &[
     (
         Format::Scadence,
-        &[Format::Stl, Format::ThreeMf, Format::OpenScad],
+        &[
+            Format::Stl,
+            Format::ThreeMf,
+            Format::OpenScad,
+            #[cfg(feature = "solidcraft")]
+            Format::SolidCraft,
+        ],
     ),
     (Format::OpenScad, &[Format::Scadence]),
 ];
@@ -40,14 +47,24 @@ impl Format {
             Self::OpenScad => "scad",
             Self::Stl => "stl",
             Self::ThreeMf => "3mf",
+            Self::SolidCraft => "sc",
         }
     }
 
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?;
-        [Self::Scadence, Self::OpenScad, Self::Stl, Self::ThreeMf]
-            .into_iter()
-            .find(|format| extension.eq_ignore_ascii_case(format.extension()))
+        if extension.eq_ignore_ascii_case("solidcraft") {
+            return Some(Self::SolidCraft);
+        }
+        [
+            Self::Scadence,
+            Self::OpenScad,
+            Self::Stl,
+            Self::ThreeMf,
+            Self::SolidCraft,
+        ]
+        .into_iter()
+        .find(|format| extension.eq_ignore_ascii_case(format.extension()))
     }
 
     pub(crate) fn destinations(self) -> &'static [Self] {
@@ -87,12 +104,26 @@ impl Request {
                 "Imported geometry into {}. No editable feature history was reconstructed.",
                 self.output.display()
             )
+        } else if self.format == Format::SolidCraft {
+            format!("Exported SolidCraft design to {}", self.output.display())
         } else {
             format!("Exported geometry to {}", self.output.display())
         }
     }
 
     pub(crate) fn convert(&self, replace: bool) -> Result<(), String> {
+        if self.format == Format::SolidCraft {
+            return publish(self, replace, |staged| {
+                let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+                let design = folder.path().join("design.sc");
+                crate::solidcraft::save_design(&self.source.text, &design)?;
+                let mut file = File::open(design)
+                    .map_err(|error| format!("Cannot read SolidCraft export: {error}"))?;
+                io::copy(&mut file, staged)
+                    .map_err(|error| format!("Cannot write SolidCraft export: {error}"))?;
+                Ok(())
+            });
+        }
         publish(self, replace, |staged| {
             let mut writer = BufWriter::new(staged);
             let result = if self.format == Format::Scadence {
@@ -112,7 +143,9 @@ impl Request {
                     Format::Stl => stl::write(&mut writer, &bodies),
                     Format::ThreeMf => threemf::write(&mut writer, &bodies),
                     Format::OpenScad => scad::write(&mut writer, &bodies),
-                    Format::Scadence => unreachable!("import uses an embedded mesh"),
+                    Format::Scadence | Format::SolidCraft => {
+                        unreachable!("handled outside the mesh writers")
+                    }
                 }
             };
             result.and_then(|_| writer.flush()).map_err(|error| {
@@ -167,7 +200,9 @@ struct Body {
 
 fn finished_bodies(source: &Source) -> Result<Vec<Body>, String> {
     let model = model::read(&source.text)?;
-    let rendered = render_model(&source.text, source.path.as_deref()).result?;
+    let rendered = crate::solidcraft::finished(&source.text, || {
+        render_model(&source.text, source.path.as_deref()).result
+    })?;
     if let Some((feature, issue)) = model.features.iter().find_map(|feature| {
         let issue = rendered.step_issues.get(&feature.binding)?;
         (!issue.blocked).then_some((feature, issue))
@@ -460,6 +495,65 @@ const eased = chamfer(block, { edges: [block.edge("top", "right")], distance: 2 
         .unwrap_err();
         assert!(error.contains("Cannot publish"), "{error}");
         assert!(output.is_dir());
+        assert_no_staging(dir.path());
+    }
+
+    #[cfg(feature = "solidcraft")]
+    #[test]
+    fn solidcraft_export_reopens_with_editable_features_and_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.sc");
+        let text = "// scadence-model:1\nconst width = parameter(10);\nconst plate = box({ size:[width,8,4] });\nconst hidden = box({ at:[25,0,0], size:[2,2,2] });\nview({ items: { hidden: { visible: false } } });";
+        let request = Request::new(
+            Source {
+                text: text.into(),
+                ..source(Format::Scadence)
+            },
+            path.clone(),
+        )
+        .unwrap();
+        request.convert(false).unwrap();
+        let mut session = solidcraft_engine_app::session();
+        session
+            .execute("doc.open", &serde_json::json!({"path":path}))
+            .unwrap();
+        assert_eq!(session.doc.features.len(), 2);
+        assert!(
+            session
+                .visibility
+                .hidden_bodies
+                .iter()
+                .any(|id| id == "hidden")
+        );
+        session
+            .execute(
+                "parameters.change",
+                &serde_json::json!({"name":"width","expression":"12"}),
+            )
+            .unwrap();
+        let model = session.world_state().unwrap();
+        let plate = model.body("plate").unwrap();
+        assert!((plate.volume().unwrap() - 12. * 8. * 4.).abs() < 1e-6);
+        assert_no_staging(dir.path());
+    }
+
+    #[cfg(feature = "solidcraft")]
+    #[test]
+    fn solidcraft_export_leaves_existing_file_on_unsupported_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.solidcraft");
+        std::fs::write(&path, "original").unwrap();
+        let request = Request::new(Source {
+            text: "// scadence-model:1\nconst imported = importedMesh({ vertices:[[0,0,0],[1,0,0],[0,1,0],[0,0,1]], faces:[[0,2,1],[0,1,3],[0,3,2],[1,2,3]] });".into(),
+            ..source(Format::Scadence)
+        }, path.clone()).unwrap();
+        assert!(
+            request
+                .convert(true)
+                .unwrap_err()
+                .contains("embedded meshes")
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
         assert_no_staging(dir.path());
     }
 
