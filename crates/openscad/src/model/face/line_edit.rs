@@ -131,6 +131,12 @@ fn line_hits(a: Point, b: Point, direction: Point, curve: &Curve) -> [Option<Poi
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum LineEditScalars {
+    OpenScad,
+    Source,
+}
+
 impl LineEdit {
     pub fn source_edit(
         &self,
@@ -138,12 +144,23 @@ impl LineEdit {
         sketch_id: &str,
         source: &str,
     ) -> Result<(Range<usize>, String, bool), String> {
+        self.source_edit_with(model, sketch_id, source, LineEditScalars::OpenScad)
+    }
+
+    pub fn source_edit_with(
+        &self,
+        model: &Model,
+        sketch_id: &str,
+        source: &str,
+        scalars: LineEditScalars,
+    ) -> Result<(Range<usize>, String, bool), String> {
         if self.remove {
-            let (range, replacement) = delete_lines(
+            let (range, replacement) = delete_lines_with(
                 model,
                 sketch_id,
                 source,
                 &BTreeSet::from([self.key.clone()]),
+                scalars,
             )?;
             return Ok((range, replacement, false));
         }
@@ -174,6 +191,7 @@ impl LineEdit {
             model,
             sketch,
             source,
+            scalars,
             |j| j == i,
             |end| match end {
                 LineEnd::OnEdge { edge, at } if *edge == edge_name => {
@@ -222,7 +240,7 @@ impl LineEdit {
         }
         edits.push((range, text));
         let (range, text) = combine_edits(source, edits);
-        preserve_extrusions(model, sketch, source, &range, &text)?;
+        preserve_extrusions(model, sketch, source, &range, &text, scalars)?;
         Ok((range, text, replaces_link_or_expression || detaches_links))
     }
 }
@@ -250,11 +268,25 @@ fn combine_edits(source: &str, mut edits: Vec<(Range<usize>, String)>) -> (Range
     (range, text)
 }
 
-fn sketch_geometry(model: &Model, sketch: &Sketch, source: &str) -> Result<SketchGeometry, String> {
-    let parameters = model.parameter_source(source);
-    geometry(sketch, source, |fields| {
-        crate::sketch_values(&parameters, fields, &crate::NullResolver, "")
-    })
+fn sketch_geometry(
+    model: &Model,
+    sketch: &Sketch,
+    source: &str,
+    scalars: LineEditScalars,
+) -> Result<SketchGeometry, String> {
+    match scalars {
+        LineEditScalars::OpenScad => {
+            let parameters = model.parameter_source(source);
+            geometry(sketch, source, |fields| {
+                crate::sketch_values(&parameters, fields, &crate::NullResolver, "")
+            })
+        }
+        LineEditScalars::Source => geometry(
+            sketch,
+            source,
+            crate::source_scalar_evaluator(model, source)?,
+        ),
+    }
 }
 
 fn require_unconstrained(sketch: &Sketch, key: &str) -> Result<(), String> {
@@ -280,6 +312,7 @@ fn fixed_links(
     model: &Model,
     sketch: &Sketch,
     source: &str,
+    scalars: LineEditScalars,
     skip: impl Fn(usize) -> bool,
     affected: impl Fn(&LineEnd) -> bool,
 ) -> Result<Vec<(Range<usize>, String)>, String> {
@@ -301,7 +334,7 @@ fn fixed_links(
     if links.is_empty() {
         return Ok(Vec::new());
     }
-    let before = sketch_geometry(model, sketch, source)?;
+    let before = sketch_geometry(model, sketch, source, scalars)?;
     links
         .into_iter()
         .map(|(i, j, span)| {
@@ -321,6 +354,7 @@ fn preserve_extrusions(
     source: &str,
     range: &Range<usize>,
     text: &str,
+    scalars: LineEditScalars,
 ) -> Result<(), String> {
     let mut uses = model
         .features
@@ -341,11 +375,11 @@ fn preserve_extrusions(
     let changed = next
         .sketch(&sketch.item.id)
         .ok_or("The sketch still drives an extrusion.")?;
-    let after = sketch_geometry(&next, changed, &candidate)?;
+    let after = sketch_geometry(&next, changed, &candidate, scalars)?;
     if uses.peek().is_none() {
         return Ok(());
     }
-    let before = sketch_geometry(model, sketch, source)?;
+    let before = sketch_geometry(model, sketch, source, scalars)?;
     for (step, face) in uses {
         let paths = |g: &SketchGeometry, s: &Sketch| {
             if let Some((_, boundary)) = face {
@@ -378,6 +412,22 @@ pub fn delete_lines(
     source: &str,
     selected: &BTreeSet<String>,
 ) -> Result<(Range<usize>, String), String> {
+    delete_lines_with(
+        model,
+        sketch_id,
+        source,
+        selected,
+        LineEditScalars::OpenScad,
+    )
+}
+
+pub fn delete_lines_with(
+    model: &Model,
+    sketch_id: &str,
+    source: &str,
+    selected: &BTreeSet<String>,
+    scalars: LineEditScalars,
+) -> Result<(Range<usize>, String), String> {
     let sketch = model
         .sketch(sketch_id)
         .ok_or("Sketch is no longer available.")?;
@@ -400,7 +450,7 @@ pub fn delete_lines(
         edge.strip_suffix(".line")
             .is_some_and(|key| selected.contains(key))
     };
-    let fixed = fixed_links(model, sketch, source, removed, |end| match end {
+    let fixed = fixed_links(model, sketch, source, scalars, removed, |end| match end {
         LineEnd::OnEdge { edge, .. } => removed_edge(edge),
         LineEnd::Intersection(edges) => edges.iter().any(|edge| removed_edge(edge)),
         _ => false,
@@ -454,7 +504,7 @@ pub fn delete_lines(
         }
         (range.clone(), text)
     };
-    preserve_extrusions(model, sketch, source, &range, &replacement)?;
+    preserve_extrusions(model, sketch, source, &range, &replacement, scalars)?;
     let mut candidate = source.to_owned();
     candidate.replace_range(range.clone(), &replacement);
     super::super::read(&candidate)?;

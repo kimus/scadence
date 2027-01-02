@@ -33,7 +33,7 @@ pub struct Rendered {
     pub treatment_views: Vec<TreatmentView>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TreatmentView {
     pub body: String,
     pub binding: String,
@@ -215,16 +215,299 @@ fn evaluate_sketch(
     )?
     .try_into()
     .map_err(|_| "Invalid sketch origin")?;
-    let [x, y, _] = origin;
-    let plane = sketch.basis(origin);
-    let mut outline = SketchOutline {
-        id: sketch.item.id.clone(),
-        plane,
-        host: sketch
+    let host = sketch
+        .attachment
+        .as_ref()
+        .and_then(|a| model.by_binding(&a.target))
+        .map(|f| f.body.id.clone());
+    sketch_outline(
+        sketch,
+        source,
+        sketch.basis(origin),
+        host,
+        |fields| sketch_values(parameters, fields, resolver, directory),
+        rendered,
+    )
+}
+
+/// Evaluate Scadence's finite scalar arithmetic with caller-provided variable values.
+pub fn source_number(expression: &str, resolve: impl Fn(&str) -> Option<f64>) -> Option<f64> {
+    model::numeric::evaluate(expression, resolve)
+}
+
+/// Resolve numeric parameters and arithmetic without the OpenSCAD evaluator.
+pub fn source_scalar_evaluator<'a>(
+    model: &'a model::Model,
+    source: &'a str,
+) -> Result<impl Fn(&[&str]) -> Result<Vec<f64>, String> + 'a, String> {
+    fn scalar(expression: &str, bindings: &BTreeMap<&str, f64>) -> Result<f64, String> {
+        source_number(expression, |name| bindings.get(name).copied())
+            .ok_or_else(|| format!("Unsupported sketch scalar expression: {expression}"))
+    }
+    let mut bindings = BTreeMap::new();
+    for (name, span) in model.scalar_bindings() {
+        bindings.insert(name, scalar(&source[span], &bindings)?);
+    }
+    Ok(move |fields: &[&str]| {
+        fields
+            .iter()
+            .map(|field| scalar(field, &bindings))
+            .collect()
+    })
+}
+
+/// Solve and draw sketches with a caller-provided scalar evaluator.
+pub fn source_sketches(
+    model: &model::Model,
+    source: &str,
+    evaluate: impl Fn(&[&str]) -> Result<Vec<f64>, String>,
+) -> Result<Rendered, String> {
+    let mut rendered = Rendered::default();
+    for sketch in &model.sketches {
+        let origin = sketch.world_translation(model, source);
+        let origin = evaluate(&origin.each_ref().map(String::as_str))?
+            .try_into()
+            .map_err(|_| "Invalid sketch origin")?;
+        let host = sketch
             .attachment
             .as_ref()
             .and_then(|a| model.by_binding(&a.target))
-            .map(|f| f.body.id.clone()),
+            .map(|f| f.body.id.clone());
+        sketch_outline(
+            sketch,
+            source,
+            sketch.basis(origin),
+            host,
+            &evaluate,
+            &mut rendered,
+        )?;
+    }
+    Ok(rendered)
+}
+
+fn source_prism(
+    model: &model::Model,
+    source: &str,
+    feature: &model::Feature,
+    outlines: &[SketchOutline],
+    evaluate: &impl Fn(&[&str]) -> Result<Vec<f64>, String>,
+) -> Result<Option<model::wall::Prism>, String> {
+    use model::{Geometry, wall::Prism};
+    let mut base = feature;
+    let mut moves = Vec::new();
+    while let Geometry::WallMove {
+        target,
+        wall,
+        distance,
+    } = &base.geometry
+    {
+        moves.push((wall, distance));
+        base = model.by_binding(target).ok_or("Missing wall target")?;
+    }
+    let Geometry::Extrude {
+        sketch,
+        distance,
+        face: Some((_, boundary)),
+    } = &base.geometry
+    else {
+        return Ok(None);
+    };
+    let [spans] = boundary.as_slice() else {
+        return Ok(None);
+    };
+    let Some(outline) = outlines.iter().find(|outline| &outline.id == sketch) else {
+        return Ok(None);
+    };
+    let Some(topology) = outline
+        .topology
+        .as_ref()
+        .filter(|topology| topology.straight_boundary(spans))
+    else {
+        return Ok(None);
+    };
+    let paths = topology.resolve(boundary)?;
+    let [path] = paths.as_slice() else {
+        return Ok(None);
+    };
+    let Some(mut prism) = Prism::new(
+        outline.plane,
+        evaluate(&[&source[distance.clone()]])?[0],
+        path,
+        spans,
+    ) else {
+        return Ok(None);
+    };
+    for (wall, distance) in moves.into_iter().rev() {
+        prism = prism
+            .move_wall(wall, evaluate(&[&source[distance.clone()]])?[0])
+            .ok_or("The wall move would collapse the profile")?;
+    }
+    Ok(Some(prism))
+}
+
+/// Rebuild the base and finishes for Move Face without evaluating solids.
+pub fn source_move_replay(
+    model: &model::Model,
+    source: &str,
+    step: &model::Feature,
+) -> Result<(String, String), String> {
+    let replay =
+        model::move_face::replay(model, source, step, source_scalar_evaluator(model, source)?)?;
+    Ok((replay.source, replay.output))
+}
+
+/// Resolve named slot grips without a solid evaluator.
+pub fn source_move_slots(
+    model: &model::Model,
+    source: &str,
+    feature: &model::Feature,
+    outlines: &[SketchOutline],
+) -> Result<Vec<model::MoveSlot>, String> {
+    Ok(model::move_face::slots(
+        model,
+        source,
+        feature,
+        outlines,
+        source_scalar_evaluator(model, source)?,
+    ))
+}
+
+/// Resolve walls of a convex straight prism directly from the saved profile.
+pub fn source_sketch_walls(
+    model: &model::Model,
+    source: &str,
+    feature: &model::Feature,
+    outlines: &[SketchOutline],
+) -> Result<Vec<model::SketchWall>, String> {
+    let evaluate = source_scalar_evaluator(model, source)?;
+    Ok(source_prism(model, source, feature, outlines, &evaluate)?
+        .map(|prism| prism.walls().collect())
+        .unwrap_or_default())
+}
+
+/// Resolve potential straight seams from the saved model, without a solid evaluator.
+pub fn source_straight_seams(
+    model: &model::Model,
+    source: &str,
+    feature: &model::Feature,
+    outlines: &[SketchOutline],
+) -> Result<Vec<model::StraightSeam>, String> {
+    use model::{straight_seam as seam, wall::Prism};
+    let evaluate = source_scalar_evaluator(model, source)?;
+    let mut prism = None;
+    let mut candidates = Vec::new();
+    if let Some(base) = seam::sketch_ancestor(model, feature) {
+        if let model::Geometry::Extrude {
+            sketch,
+            distance,
+            face: Some((_, boundary)),
+        } = &base.geometry
+            && let Some(outline) = outlines.iter().find(|outline| &outline.id == sketch)
+            && let Some(topology) = &outline.topology
+            && let Ok(paths) = topology.resolve(boundary)
+        {
+            let height = evaluate(&[&source[distance.clone()]])?[0];
+            if let ([spans], [path]) = (boundary.as_slice(), paths.as_slice())
+                && topology.straight_boundary(spans)
+            {
+                prism = Prism::new(outline.plane, height, path, spans);
+            } else if paths.len() > 1 {
+                candidates.extend(Prism::perforated_seams(
+                    outline.plane,
+                    height,
+                    &paths,
+                    boundary,
+                    topology,
+                ));
+            }
+        }
+        if let Some(prism) = &prism {
+            candidates.extend(prism.seam_candidates().chain(prism.corner_seams()));
+        }
+    } else if let Some(frame) = seam::frame(model, source, feature)
+        && let Ok(frame) = evaluate(&frame.each_ref().map(String::as_str))
+        && let Ok(frame) = frame.try_into()
+    {
+        candidates.extend(seam::box_candidates(frame));
+    }
+    candidates.extend(seam::rectangular_hole_candidates(
+        model,
+        source,
+        feature,
+        prism.as_ref(),
+        |fields| evaluate(fields).ok(),
+    ));
+    Ok(candidates)
+}
+
+/// Resolve the authored opening references against the current source, not sampled edge indices.
+pub fn source_slot_rims(
+    model: &model::Model,
+    source: &str,
+    feature: &model::Feature,
+    outlines: &[SketchOutline],
+) -> Result<Vec<model::SlotRim>, String> {
+    use model::rim::slots;
+    let evaluate = source_scalar_evaluator(model, source)?;
+    let mut sketch_rims = BTreeMap::new();
+    for owner in &model.features {
+        let model::Geometry::Extrude {
+            sketch,
+            distance,
+            face: Some((_, boundary)),
+        } = &owner.geometry
+        else {
+            continue;
+        };
+        let Some(sketch) = model.sketch(sketch) else {
+            continue;
+        };
+        let Some(outline) = outlines.iter().find(|outline| outline.id == sketch.item.id) else {
+            continue;
+        };
+        let Some(paths) = outline
+            .topology
+            .as_ref()
+            .and_then(|topology| topology.resolve(boundary).ok())
+        else {
+            continue;
+        };
+        let height = evaluate(&[&source[distance.clone()]])?[0];
+        let rims = slots::sketch_openings(
+            owner,
+            sketch,
+            source,
+            outline.plane,
+            height,
+            (&paths, boundary),
+            |fields| evaluate(fields).ok(),
+        );
+        if !rims.is_empty() {
+            sketch_rims.insert(owner.binding.as_str(), rims);
+        }
+    }
+    Ok(slots::instances(
+        model,
+        source,
+        feature,
+        &sketch_rims,
+        |fields| evaluate(fields).ok(),
+    ))
+}
+
+fn sketch_outline(
+    sketch: &model::Sketch,
+    source: &str,
+    plane: model::SketchPlane,
+    host: Option<String>,
+    evaluate: impl Fn(&[&str]) -> Result<Vec<f64>, String>,
+    rendered: &mut Rendered,
+) -> Result<Option<[f64; 4]>, String> {
+    let [x, y, _] = plane.origin;
+    let mut outline = SketchOutline {
+        id: sketch.item.id.clone(),
+        plane,
+        host,
         contours: vec![],
         open_lines: vec![],
         topology: None,
@@ -232,9 +515,7 @@ fn evaluate_sketch(
         constraints: None,
         locked_points: BTreeMap::new(),
     };
-    let evaluated = match model::face::geometry(sketch, source, |fields| {
-        sketch_values(parameters, fields, resolver, directory)
-    }) {
+    let evaluated = match model::face::geometry(sketch, source, evaluate) {
         Ok(geometry) => geometry,
         Err(message) if !sketch.constraints.is_empty() => {
             rendered.step_issues.insert(
@@ -1195,6 +1476,14 @@ pub struct StepIssue {
 
 // Read full-precision values from evaluator IR. OpenSCAD echo truncates to six digits,
 // which can move an otherwise connected junction off its curve.
+/// Finish steps whose before/after geometry identifies a currently pickable treatment.
+pub fn visible_treatments(model: &model::Model) -> Vec<(&str, &str)> {
+    treatment_pairs(model, &mut BTreeSet::new())
+        .into_iter()
+        .map(|(body, binding, _)| (body, binding))
+        .collect()
+}
+
 fn treatment_pairs<'a>(
     model: &'a model::Model,
     moved: &mut BTreeSet<&'a str>,

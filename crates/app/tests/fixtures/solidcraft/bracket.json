@@ -1,0 +1,23 @@
+[
+  {"command":"parameters.add","params":{"name":"Width","expression":60}},
+  {"command":"sketch.create","params":{"name":"Profile","plane":"XY"}},
+  {"command":"sketch.line","params":{"points":[[0,0],[60,0],[60,35],[0,35]],"closed":true}},
+  {"command":"sketch.constraint.fix","params":{"entity":"l1.start"}},
+  {"command":"sketch.constraint.horizontal","params":{"line":"l1"}},
+  {"command":"sketch.constraint.vertical","params":{"line":"l2"}},
+  {"command":"sketch.constraint.horizontal","params":{"line":"l3"}},
+  {"command":"sketch.constraint.vertical","params":{"line":"l4"}},
+  {"command":"sketch.dimension","params":{"entities":["l1"],"type":"length","value":"Width"}},
+  {"command":"sketch.dimension","params":{"entities":["l2"],"type":"length","value":35}},
+  {"command":"sketch.circle.center","params":{"center":[12,15],"radius":4}},
+  {"command":"sketch.circle.center","params":{"center":[48,15],"radius":4}},
+  {"command":"sketch.dimension","params":{"entities":["l1.start","c1.center"],"type":"distance_x","value":12}},
+  {"command":"sketch.dimension","params":{"entities":["l1.start","c1.center"],"type":"distance_y","value":15}},
+  {"command":"sketch.dimension","params":{"entities":["c1"],"type":"radius","value":4}},
+  {"command":"sketch.dimension","params":{"entities":["l1.start","c2.center"],"type":"distance_x","value":"Width - 12 mm"}},
+  {"command":"sketch.dimension","params":{"entities":["l1.start","c2.center"],"type":"distance_y","value":15}},
+  {"command":"sketch.constraint.equal","params":{"a":"c1","b":"c2"}},
+  {"command":"sketch.finish","params":{}},
+  {"command":"solid.extrude","params":{"name":"Bracket","distance":5,"profiles":[{"point":[4,4]}]}},
+  {"command":"model.faces","params":{"body":"Body1"}}
+]

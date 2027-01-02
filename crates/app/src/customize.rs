@@ -108,6 +108,101 @@ impl Customize {
     }
 }
 
+pub(crate) fn viewport_toolbar(kit: &Kit) -> El {
+    col()
+        .key("viewport-toolbar")
+        .w(42.)
+        .min_w(42.)
+        .gap(4.)
+        .padding(4.)
+        .radius(9.)
+        .fill(kit.c.layer_01)
+        .border(1., tok::theme(true).card_border)
+}
+
+pub(crate) fn fit_button(label: &str) -> IconButton {
+    IconButton::from_el_with(|ink| {
+        let mut shape = Shape::new();
+        for (x, y, dx, dy) in [
+            (3.0, 3.0, 1.0, 1.0),
+            (15.0, 3.0, -1.0, 1.0),
+            (3.0, 15.0, 1.0, -1.0),
+            (15.0, 15.0, -1.0, -1.0),
+        ] {
+            shape = shape.stroke(vec![[x, y + 4.0 * dy], [x, y], [x + 4.0 * dx, y]], 1.5, ink);
+        }
+        canvas(shape).size(18.0, 18.0).inert()
+    })
+    .label(label)
+    .help(label)
+    .side(34.0)
+}
+
+#[cfg(feature = "solidcraft")]
+pub(crate) fn studio_switch(kit: &Kit, in_studio: bool) -> El {
+    let label = if in_studio { "Modeling" } else { "Studio" };
+    IconButton::from_el_with(move |ink| {
+        let shape = if in_studio {
+            Shape::new()
+                .stroke(
+                    vec![
+                        [3., 5.],
+                        [9., 2.],
+                        [15., 5.],
+                        [15., 12.],
+                        [9., 16.],
+                        [3., 12.],
+                        [3., 5.],
+                        [9., 9.],
+                        [15., 5.],
+                    ],
+                    1.4,
+                    ink,
+                )
+                .stroke(vec![[9., 9.], [9., 16.]], 1.4, ink)
+        } else {
+            Shape::new()
+                .stroke(
+                    vec![
+                        [2., 5.],
+                        [6., 5.],
+                        [7., 3.],
+                        [11., 3.],
+                        [12., 5.],
+                        [16., 5.],
+                        [16., 14.],
+                        [2., 14.],
+                        [2., 5.],
+                    ],
+                    1.4,
+                    ink,
+                )
+                .stroke(
+                    vec![[9., 6.], [12., 9.], [9., 12.], [6., 9.], [9., 6.]],
+                    1.4,
+                    ink,
+                )
+        };
+        canvas(shape).size(18., 18.).inert()
+    })
+    .label(label)
+    .help(label)
+    .side(34.)
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        if in_studio {
+            s.studio = None;
+        } else {
+            crate::studio::open(s, tx);
+        }
+    })
+    .build(kit)
+    .key(if in_studio {
+        "studio-exit"
+    } else {
+        "studio-enter"
+    })
+}
+
 pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
     let id = tab.id;
     let open = tab.customize.open;
@@ -145,27 +240,14 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
         })
         .build(kit)
         .key("customize-toggle");
-    let fit = IconButton::from_el_with(|ink| {
-        let mut shape = Shape::new();
-        for (x, y, dx, dy) in [
-            (3.0, 3.0, 1.0, 1.0),
-            (15.0, 3.0, -1.0, 1.0),
-            (3.0, 15.0, 1.0, -1.0),
-            (15.0, 15.0, -1.0, -1.0),
-        ] {
-            shape = shape.stroke(vec![[x, y + 4.0 * dy], [x, y], [x + 4.0 * dx, y]], 1.5, ink);
-        }
-        canvas(shape).size(18.0, 18.0).inert()
-    })
-    .label("Fit Model")
-    .side(34.0)
-    .on_press(move |state: &mut State| {
-        if let Some(tab) = state.tabs.get_mut(id) {
-            crate::preview::fit(tab);
-        }
-    })
-    .build(kit)
-    .key("preview-fit");
+    let fit = fit_button("Fit Model")
+        .on_press(move |state: &mut State| {
+            if let Some(tab) = state.tabs.get_mut(id) {
+                crate::preview::fit(tab);
+            }
+        })
+        .build(kit)
+        .key("preview-fit");
     let model = tab.document.is_model();
     let history_error = tab.preview.has_history_error();
     let history = model.then(|| {
@@ -311,20 +393,16 @@ pub fn overlay(tab: &Tab, kit: &Kit, cube: El) -> El {
         .build(kit)
         .key("model-snap-toggle")
     });
-    let toolbar = col()
-        .w(42.0)
-        .min_w(42.0)
-        .gap(4.0)
-        .padding(4.0)
-        .radius(9.0)
-        .fill(kit.c.layer_01)
-        .border(1.0, tok::theme(true).card_border)
+    let toolbar = viewport_toolbar(kit)
         .children((!model).then_some(button))
         .child(fit)
         .children(history)
         .children(parameters)
         .child(appearance)
         .children(snap);
+    #[cfg(feature = "solidcraft")]
+    let toolbar =
+        toolbar.children(crate::studio::available(tab).then(|| studio_switch(kit, false)));
     let mut dock = row()
         .key("preview-tools")
         .pin(Some(0.0), Some(8.0), Some(8.0), Some(8.0))

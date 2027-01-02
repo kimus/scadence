@@ -124,10 +124,17 @@ fn pegboard_from_blank_document() {
         json!({"t":24.31,"type":"drag","x":cx+110.,"y":cy+120.,"dx":24,"dy":-20,"dur":0.32}),
         json!({"t":24.74,"type":"move","x":100,"y":710}),
     ]);
+    // Wait for draft and committed renders before scripting the next modeling gesture.
+    let pace = if cfg!(feature = "solidcraft") { 2. } else { 1. };
+    for event in &mut steps {
+        if event["t"].as_f64().is_some_and(|t| t > 1.) {
+            event["t"] = json!(event["t"].as_f64().unwrap() * pace);
+        }
+    }
     let view = ui.capture(
         "pegboard",
         &steps,
-        27.1,
+        27.1 * pace,
         Capture {
             perspective: true,
             snap: Some(&snap),

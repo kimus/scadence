@@ -852,6 +852,26 @@ fn movie_pegboard_keeps_all_fifty_through_openings() {
         .unwrap()
         .1;
     assert_eq!(face_loops(plate, 4.), 51);
+    let reference = crate::render_model(
+        include_str!("../../../../examples/pegboard-finished.scadence"),
+        None,
+    )
+    .result
+    .unwrap();
+    assert!(reference.step_issues.is_empty());
+    let reference = &reference
+        .bodies
+        .iter()
+        .find(|(id, _)| id == "body_1")
+        .unwrap()
+        .1;
+    assert_eq!(crate::mesh_bounds(plate), crate::mesh_bounds(reference));
+    let delta = (crate::mesh_volume(plate) - crate::mesh_volume(reference)).abs();
+    // Different construction histories may triangulate the corner arcs differently.
+    assert!(
+        delta < 4.,
+        "finished pegboard volume difference: {delta} mm³"
+    );
     for row in 0..10 {
         for column in 0..5 {
             let center = [
@@ -865,7 +885,7 @@ fn movie_pegboard_keeps_all_fifty_through_openings() {
             let lip = [center[0] + 2.8, center[1]];
             assert!(
                 !cap_hits(plate, lip, 4.) && cap_hits(plate, lip, 0.),
-                "Missing top slot fillet at {center:?}"
+                "Missing top slot chamfer at {center:?}"
             );
         }
     }

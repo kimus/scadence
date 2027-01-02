@@ -1,0 +1,22 @@
+[package]
+name = "scadence-studio-gpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+solidcraft-viewport-gpu = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26" }
+solidcraft-viewport = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26" }
+solidcraft-geom = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26" }
+solidcraft-kernel-api = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26" }
+solidcraft-render = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "9f5429a56d39794717010ffa9141cbd9dfb0bf26" }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+log = "0.4"
+pollster = "0.4"
+rayon = "1.12"
+robust = "1.2"
+sha2 = "0.10"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["gles"] }

@@ -10,6 +10,8 @@ mod face_references;
 mod pegboard;
 #[path = "headless_ui/sketch_edits.rs"]
 mod sketch_edits;
+#[path = "headless_ui/solidcraft.rs"]
+mod solidcraft;
 
 use std::{
     fs::{self, File},
@@ -41,6 +43,9 @@ struct Capture<'a> {
     size: Option<[u32; 2]>,
     input: Option<&'a Path>,
     empty_path: bool,
+    solidcraft: Option<&'a Path>,
+    solidcraft_native: bool,
+    solidcraft_strict: bool,
 }
 
 impl Headless {
@@ -96,8 +101,18 @@ impl Headless {
         let fps = if capture.movie.is_some() { 30 } else { 60 };
         let frames = (seconds * f64::from(fps)) as u32;
         let mut command = Command::new(env!("CARGO_BIN_EXE_scadence"));
+        command.env("XDG_CACHE_HOME", self.path("cache"));
         if capture.empty_path {
             command.env("PATH", "");
+        }
+        if let Some(path) = capture.solidcraft {
+            command.env("SCADENCE_SOLIDCRAFT_CLI", path);
+        }
+        if capture.solidcraft_native {
+            command.env("SCADENCE_SOLIDCRAFT_NATIVE", "1");
+        }
+        if capture.solidcraft_strict {
+            command.env("SCADENCE_SOLIDCRAFT_STRICT", "1");
         }
         if let Some(input) = capture.input {
             command.arg(input);
@@ -227,6 +242,199 @@ fn startup_opens_documents_and_reports_missing_files() {
     assert!(!blank.elements.iter().any(|e| e["role"] == "tab"));
     let new = ui.run("startup-new", &[menu(0.05, "file-new")], 0.8);
     assert!(new.elements.iter().any(|e| e["role"] == "tab"));
+}
+
+#[cfg(feature = "solidcraft")]
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "Studio GPU workflow verified on macOS"
+)]
+fn studio_mode_uses_the_viewport_and_keeps_modeling_controls_separate() {
+    let ui = Headless::new();
+    let model =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidcraft/studio.scadence");
+    let capture = || Capture {
+        input: Some(&model),
+        ..Capture::default()
+    };
+    let events = [tap(1., "studio-enter"), tap(1.7, "studio-eye-hidden")];
+    let before = ui.path("studio-before.png");
+    let studio = ui.capture(
+        "studio-mode",
+        &events,
+        2.3,
+        Capture {
+            snap: Some(&before),
+            ..capture()
+        },
+    );
+    assert!(studio.find("studio-preview").is_some());
+    assert!(studio.find("viewport-toolbar").is_some());
+    assert_eq!(studio.item("studio-exit")["label"], "Modeling");
+    assert!(studio.find("preview-surface").is_none());
+    assert!(studio.find("studio-result-dialog").is_none());
+    assert!(
+        studio.item("studio-eye-hidden")["label"]
+            .as_str()
+            .unwrap()
+            .starts_with("Hide ")
+    );
+    let after = ui.path("studio-after.png");
+    let orbit = json!({"t":2.0,"type":"drag","x":610,"y":408,"dx":115,"dy":15,"dur":0.32});
+    let rotated = ui.capture(
+        "studio-orbit",
+        &[events[0].clone(), events[1].clone(), orbit],
+        2.4,
+        Capture {
+            snap: Some(&after),
+            ..capture()
+        },
+    );
+    assert!(rotated.find("studio-result-dialog").is_none());
+    assert!(rotated.find("studio-cancel-render").is_none());
+    assert!(rotated.find("studio-change-material").is_none());
+    let silhouette = |path: &Path| {
+        let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        let channels = frame.color_type.samples();
+        assert!(channels == 3 || channels == 4);
+        pixels[..frame.buffer_size()]
+            .chunks_exact(channels)
+            .enumerate()
+            .map(|(i, rgb)| {
+                let (w, h) = (frame.width as usize, frame.height as usize);
+                let (x, y) = (i % w, i / w);
+                (w / 5..w * 4 / 5).contains(&x)
+                    && (h / 4..h * 7 / 8).contains(&y)
+                    && rgb[0] > rgb[2].saturating_add(12)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (silhouette(&before), silhouette(&after));
+    assert!(a.iter().filter(|&&solid| solid).count() > 100);
+    assert!(b.iter().filter(|&&solid| solid).count() > 100);
+    assert!(
+        a.iter()
+            .zip(b)
+            .filter(|(before, after)| **before != *after)
+            .count()
+            > 100
+    );
+    let modeled = ui.capture(
+        "back-to-modeling",
+        &[
+            events[0].clone(),
+            events[1].clone(),
+            tap(2.2, "studio-exit"),
+        ],
+        2.9,
+        capture(),
+    );
+    assert!(modeled.find("studio-preview").is_none() && modeled.find("preview-surface").is_some());
+    assert_eq!(modeled.item("studio-enter")["label"], "Studio");
+    assert!(modeled.find("viewport-toolbar").is_some());
+    assert!(
+        modeled.item("model-item-eye-hidden")["label"]
+            .as_str()
+            .unwrap()
+            .starts_with("Show ")
+    );
+}
+
+#[cfg(feature = "solidcraft")]
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "Studio GPU workflow verified on macOS"
+)]
+fn studio_picks_the_front_solid_after_orbiting_zooming_and_panning() {
+    let ui = Headless::new();
+    let model = ui.path("shot.scadence");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidcraft/studio.scadence");
+    fs::copy(fixture, &model).unwrap();
+    let events = [
+        tap(1., "studio-enter"),
+        json!({"t":1.8,"type":"drag","x":610,"y":408,"dx":115,"dy":15,"dur":0.32}),
+        json!({"t":2.25,"type":"wheel","x":634,"y":435,"dy":100}),
+        json!({"t":2.4,"type":"wheel","x":634,"y":435,"dy":-30}),
+        json!({"t":2.55,"type":"drag","button":"secondary","x":634,"y":435,"dx":75,"dy":0,"dur":0.25}),
+        json!({"t":2.9,"type":"drag","button":"middle","x":709,"y":435,"dx":-30,"dy":0,"dur":0.25}),
+        json!({"t":3.25,"type":"tap","x":679,"y":435}),
+        menu(3.4, "file-save"),
+    ];
+    let picked = ui.capture(
+        "studio-pick",
+        &events,
+        3.6,
+        Capture {
+            input: Some(&model),
+            ..Capture::default()
+        },
+    );
+    assert!(picked.find("studio-material-body-print").is_some());
+    assert!(picked.find("studio-material-body-backdrop").is_none());
+    let source = fs::read_to_string(&model).unwrap();
+    let parsed = scadence_openscad::model::read(&source).unwrap();
+    let camera = parsed.studio_settings().unwrap().camera;
+    assert!(
+        (camera.zoom - 0.35_f32.exp()).abs() < 1e-5,
+        "saved zoom: {}",
+        camera.zoom
+    );
+    // Both drags are horizontal and move the target by a net 45 viewport pixels.
+    let width = picked.item("studio-preview")["rect"][2].as_f64().unwrap() as f32;
+    let fit_height = width * (9. / 16.);
+    let scale = fit_height * camera.zoom / (2. * 3.8 * (0.55_f32 / 2.).tan());
+    let distance = camera.pan[0].hypot(camera.pan[1]);
+    assert!(
+        (distance * scale - 45.).abs() < 0.1,
+        "saved pan: {:?}",
+        camera.pan
+    );
+    assert!(camera.pan[2].abs() < 1e-5);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "headless GPU workflow verified on macOS"
+)]
+fn shared_items_panel_browses_project_without_a_model_and_with_text() {
+    let ui = Headless::new();
+    let folder = ui.path("project");
+    fs::create_dir(&folder).unwrap();
+    let notes = folder.join("notes.txt");
+    fs::write(&notes, "Project notes\n").unwrap();
+    let opening = [menu(0.1, "file-open-folder"), dialog(0.3, &folder)];
+    let default = ui.run("project-hidden", &opening, 0.9);
+    assert!(default.find("project-empty").is_some());
+    assert!(default.find("panel-items-tab").is_some());
+    assert!(default.find("project-tree").is_none());
+    let mut events = opening.to_vec();
+    events.push(tap(0.8, "panel-project-tab"));
+    let project = ui.run("project-panel", &events, 1.15);
+    assert!(project.find("model-items").is_some() && project.find("project-tree").is_some());
+    let file = project
+        .elements
+        .iter()
+        .find_map(|e| {
+            e["key"]
+                .as_str()
+                .filter(|key| key.starts_with("project:") && key.ends_with("/notes.txt"))
+        })
+        .unwrap();
+    events.push(tap(1.3, file));
+    let text = ui.run("project-text-tab", &events, 1.7);
+    assert_eq!(text.item("tab-0")["label"], "notes.txt");
+    assert!(text.find("project-tree").is_some());
+    events.push(tap(2.3, "panel-items-tab"));
+    let items = ui.run("project-items-again", &events, 3.2);
+    assert!(items.find("model-items").is_some() && items.find("project-tree").is_none());
 }
 
 #[test]

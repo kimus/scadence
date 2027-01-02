@@ -60,6 +60,6 @@ Viewport modeling and editable History use the native `.scadence` format.
 
 Scadence's source and original assets are licensed under the [MIT License](LICENSE).
 Dependencies retain their own licenses, including Rune ([third-party notices](https://github.com/anomalyco/rune/blob/32ca207562f0f043d00773373f914f389ac7dc34/THIRD_PARTY_NOTICES.md)),
-OpenRSCAD (MIT or Apache-2.0), and `manifold-rust` (Apache-2.0). Before distributing
+SolidCraft (MIT or Apache-2.0), OpenRSCAD (MIT or Apache-2.0), and `manifold-rust` (Apache-2.0). Before distributing
 compiled builds, include the applicable dependency license texts, copyright
 notices, and asset notices for the chosen platform and features.

@@ -10,6 +10,8 @@ On macOS, you’ll need Rustup (the toolchain is pinned in `rust-toolchain.toml`
 CMake, a C++ compiler for OpenRSCAD's build-time Manifold dependency, and
 [`just`](https://github.com/casey/just).
 
+[SolidCraft](solidcraft-spike.md) is linked by default. Allow extra build space, or use `cargo run --locked -p scadence --no-default-features` for an OpenRSCAD-only build.
+
 ```sh
 just dev    # Launch Scadence
 just test   # Run workspace tests

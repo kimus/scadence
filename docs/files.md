@@ -31,6 +31,7 @@ extension on the command line:
 scadence export examples/pegboard-finished.scadence --output pegboard.stl
 scadence export examples/pegboard-finished.scadence --output pegboard.3mf
 scadence export examples/pegboard-finished.scadence --output pegboard.scad
+scadence export examples/pegboard-finished.scadence --output pegboard.sc
 scadence export pegboard.scad --output imported.scadence
 ```
 
@@ -39,16 +40,60 @@ scadence export pegboard.scad --output imported.scadence
 | `.scadence` | `.stl` | Binary STL triangles. Coordinates are in millimeters, but STL does not store units. |
 | `.scadence` | `.3mf` | Separately named build objects with explicit millimeter units. |
 | `.scadence` | `.scad` | Self-contained geometry for stock OpenSCAD, not editable feature history. |
+| `.scadence` | `.sc` | Native SolidCraft design with translated solid features, for opening in SolidCraft.app. |
 | `.scad` | `.scadence` | One imported body with embedded geometry; no original source or sidecar files are needed to reopen it. |
 
-Native export includes only the visible finished solids, not sketches, hidden
-cutters, or bodies consumed by later operations. Desktop export uses the active
+Geometry exports include only the visible finished solids, not sketches, hidden
+cutters, or bodies consumed by later operations. A SolidCraft design export
+keeps the translated timeline and hides tool bodies. It omits the saved-model
+cache so SolidCraft.app evaluates the timeline when it opens. The file is not a
+round-trip copy of `.scadence`: standalone sketches and source constraints are
+not transferred, and embedded meshes are not supported. Desktop export uses the active
 buffer, including valid unsaved edits; converting an OpenSCAD tab also uses its
 active Customize settings. The CLI uses the settings in the source file.
 
 Conversion runs inside Scadence. It never writes back to the source or publishes
 a partial export. The CLI refuses existing destinations; in the desktop app,
 confirm before replacing an existing file.
+
+## Render a Studio image
+
+Open a native `.scadence` model and select **Studio** (the camera icon) in
+the viewport toolbar. Drag the shaded preview to orbit, right- or
+middle-drag to pan, and scroll to zoom. Pan and zoom are saved with the Studio
+shot and used in the final render. Use **Fit Shot** in the toolbar to reset
+pan and zoom without changing the camera angle. Select **Modeling** to return
+without moving the Modeling camera. The collapsible left panel switches
+between **Items** and **Project** in either workspace.
+
+In Studio, click a solid in the viewport or select it in **Items** to edit
+its finish. Use the eye in **Items** to change its Studio visibility without
+affecting Modeling. Open the right inspector to choose a finish in
+**Materials**, then adjust color, roughness, or transparency. Only Printed
+Plastic adds world-Z print layers. **Lighting** offers Dark, Neutral, and
+Bright light boxes, with independent tint, brightness, and direction. The
+shadow-catching floor does not become part of the model. Transparency lets
+light through a solid, not through the image background.
+
+Select **Resolution** (720p, 1080p by default, 1440p, or 4K), then choose
+**Render**. Studio shows progress and lets you cancel. Only the final render
+resolves print layers, transparency, and soft shadows. It uses the same shot
+settings at the requested size or reports an error. **Copy Image**
+puts image data on the clipboard; **Save PNG…** saves the same result without
+rerendering. Scadence asks before replacing an existing PNG.
+
+Studio requires the default SolidCraft build. Final rendering also requires
+a GPU accepted by the product renderer (Metal on macOS, Vulkan on Linux, or
+D3D12 with DXC on Windows). Unsupported devices or models produce a render
+error; the real-time preview is never substituted for the final image. Embedded meshes are not supported in Studio, and
+transmission needs closed, nonintersecting optical solids. Studio does not
+open `.sc` or `.scad` files.
+
+Save the `.scadence` document normally to keep the Studio shot. A saved file
+reopens in Modeling; switch to Studio to resume. In the native `view()` block,
+`studio` stores camera, lighting, resolution, and visibility overrides
+(`hiddenItems` and `shownItems`). `items.<id>.material` stores the finish
+for a stable solid ID. These fields do not affect geometry or Modeling exports.
 
 ## Export a build movie
 

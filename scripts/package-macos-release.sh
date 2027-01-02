@@ -33,6 +33,12 @@ font_dir=$(dirname "$font_manifest")
 cp "$font_dir/../../THIRD_PARTY_NOTICES.md" "$notices/Rune-THIRD_PARTY_NOTICES.md"
 cp "$font_dir/assets/Inter-LICENSE.txt" "$font_dir/assets/IBMPlexMono-LICENSE.txt" "$notices/"
 
+solidcraft_manifest=$(jq -er '.packages[] | select(.name == "solidcraft-engine") | .manifest_path' "$work/metadata.json")
+solidcraft_root="$(dirname "$solidcraft_manifest")/../.."
+for license in LICENSE-APACHE LICENSE-MIT NOTICE THIRD-PARTY-LICENSES.txt; do
+    cp "$solidcraft_root/$license" "$notices/SolidCraft-$license"
+done
+
 out_dir=$(jq -ser --slurpfile metadata "$work/metadata.json" '
     ($metadata[0].packages | map(select(.name == "manifold-csg-sys") | .id)) as $ids
     | first(.[] | select(.reason == "build-script-executed")

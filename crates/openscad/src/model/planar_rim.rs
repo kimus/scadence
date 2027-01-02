@@ -19,6 +19,35 @@ impl PlanarRim {
         format!("{} · {kind} rim", self.face.name())
     }
 
+    /// Match exact edge polylines to the complete named boundary on a tessellated solid.
+    pub fn edge_indices(self, mesh: &Mesh, polylines: &[Vec<[f64; 3]>]) -> Option<Vec<usize>> {
+        let section = section(mesh, self)?;
+        let (axis, _) = self.face.orientation();
+        let rim: Vec<_> = edges(&section.paths[section.rim])
+            .map(|(a, b)| [a, b])
+            .collect();
+        let mut picked = Vec::new();
+        let mut boundary = Vec::new();
+        for (index, edge) in polylines.iter().enumerate() {
+            if edge.len() < 2
+                || edge.iter().any(|point| {
+                    (point[axis] - section.plane.origin[axis]).abs() > section.tolerance
+                })
+            {
+                continue;
+            }
+            let segments: Vec<_> = edge
+                .windows(2)
+                .map(|p| [section.plane.local(p[0]), section.plane.local(p[1])])
+                .collect();
+            if covers(&segments, &rim, section.tolerance) {
+                picked.push(index);
+                boundary.extend(segments);
+            }
+        }
+        (!picked.is_empty() && covers(&rim, &boundary, section.tolerance)).then_some(picked)
+    }
+
     /// The selection must match one full boundary, not a triangle or an edge ordinal.
     pub fn matches(self, mesh: &Mesh, segments: &[[[f64; 3]; 2]]) -> bool {
         let Some(section) = section(mesh, self) else {

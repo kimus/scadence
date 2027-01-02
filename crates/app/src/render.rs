@@ -53,15 +53,19 @@ impl DraftJob {
         }
     }
 
-    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>, solids: SolidTopology) {
+    fn publish(self, tab: &mut Tab, result: Result<Rendered, String>, views: RenderViews) {
         match self {
-            Self::Extrude(version) => {
-                extrude::publish(tab, version, result, solids.into_values().next())
-            }
+            Self::Extrude(version) => extrude::publish(
+                tab,
+                version,
+                result,
+                views.solids.into_values().next(),
+                views.solidcraft_draft,
+            ),
             Self::Edge(version) => {
-                edge_treatment::publish(tab, version, result, solids.into_values().next())
+                edge_treatment::publish(tab, version, result, views.solids.into_values().next())
             }
-            Self::Boolean(version) => boolean_tool::publish(tab, version, result, solids),
+            Self::Boolean(version) => boolean_tool::publish(tab, version, result, views.solids),
         }
     }
 }
@@ -95,7 +99,7 @@ struct Job {
     saved_paths: BTreeSet<PathBuf>,
 }
 
-type SolidTopology = BTreeMap<String, Arc<Geometry>>;
+pub(crate) type SolidTopology = BTreeMap<String, Arc<Geometry>>;
 
 pub struct DraftMesh {
     pub mesh: Arc<Mesh>,
@@ -106,6 +110,8 @@ type TreatmentTopology = BTreeMap<String, Vec<TreatmentSurface>>;
 #[derive(Default)]
 struct RenderViews {
     solids: SolidTopology,
+    solidcraft_draft: Option<crate::solidcraft::PreviewEngine>,
+    face_identity: Option<String>,
 }
 
 pub struct TreatmentSurface {
@@ -154,6 +160,7 @@ pub struct PreviewResult {
     pub sketch_revision: Option<RenderRevision>,
     pub bodies: Vec<(String, Arc<Mesh>)>,
     pub solids: SolidTopology,
+    face_identity: Option<String>,
     pub sketch_walls: BTreeMap<String, Vec<scadence_openscad::model::SketchWall>>,
     pub slot_rims: BTreeMap<String, Vec<scadence_openscad::model::SlotRim>>,
     pub move_slots: BTreeMap<String, Vec<scadence_openscad::model::MoveSlot>>,
@@ -239,7 +246,7 @@ impl Render {
                 } else if let Some(tab) = tabs.active_mut()
                     && tab.render_revision() == requested
                 {
-                    version.publish(tab, output.result, views.solids);
+                    version.publish(tab, output.result, views);
                 }
             } else if let Some(tab) = tabs.get_mut(requested.0)
                 && tab.render_revision() == requested
@@ -262,8 +269,14 @@ impl Render {
                     let succeeded = output.result.is_ok();
                     tab.preview.finish(requested, output.result);
                     if succeeded {
-                        tab.preview.solids = views.solids;
-                        crate::modeling::solid_selection::preview_replaced(tab);
+                        let same_identity = views.face_identity.is_some()
+                            && views.face_identity == tab.preview.face_identity;
+                        tab.preview.face_identity = views.face_identity;
+                        let previous = std::mem::replace(&mut tab.preview.solids, views.solids);
+                        crate::modeling::solid_selection::preview_replaced(
+                            tab,
+                            same_identity.then_some(&previous),
+                        );
                     }
                     if tab.document.is_model()
                         && tab.camera.framing.is_none()
@@ -337,6 +350,11 @@ impl Render {
         } else {
             None
         };
+        let solidcraft_body = if matches!(draft, Some(DraftJob::Extrude(_))) {
+            extrude::solidcraft_draft_body(tab).map(str::to_owned)
+        } else {
+            None
+        };
         let capture = match draft {
             None => true,
             Some(DraftJob::Extrude(_)) => extrude::moving(tab),
@@ -344,6 +362,11 @@ impl Render {
             Some(DraftJob::Boolean(_)) => false,
         };
         let path = tab.document.path().map(std::path::Path::to_owned);
+        let use_disk_cache = path.is_some()
+            && !tab.document.is_dirty()
+            && !sketch_only
+            && draft.is_none()
+            && !crate::solidcraft::strict_requested();
         let overrides = tab.customize.overrides();
         let draft_surface = draft
             .and_then(|job| job.surface(tab))
@@ -352,16 +375,69 @@ impl Render {
         let finished_cap_bodies = tab.model_ui.finished_cap_bodies.clone();
         let (send, receive) = mpsc::channel();
         match std::thread::Builder::new()
-            .name("openrscad-render".into())
+            .name("scadence-render".into())
             .spawn(move || {
-                let mut output = if sketch_only {
-                    render_model_sketches(&source, path.as_deref())
-                } else if model && capture {
-                    render_model_with_history(&source, path.as_deref())
-                } else if model {
-                    render_model_draft(&source, path.as_deref(), probe.as_deref())
-                } else {
-                    render_tracked(&source, path.as_deref(), &overrides)
+                let direct = (model && crate::solidcraft::preferred()).then(|| {
+                    crate::solidcraft::model_preview(
+                        &source,
+                        draft.is_some(),
+                        probe.as_deref(),
+                        sketch_only,
+                        crate::solidcraft::evaluation_budget(draft.is_some()),
+                        use_disk_cache,
+                    )
+                });
+                let (mut output, mut face_names, face_identity, solidcraft_draft) = match direct {
+                    Some(Ok(direct)) => (
+                        direct.output,
+                        direct.face_names,
+                        Some(direct.identity),
+                        direct.draft_engine,
+                    ),
+                    Some(Err(error)) => {
+                        let error = crate::solidcraft::model_error(error);
+                        #[cfg(feature = "solidcraft")]
+                        let repairable = if draft.is_none() && !sketch_only {
+                            crate::solidcraft::repairable_preview(&source, &error)
+                        } else {
+                            None
+                        };
+                        #[cfg(not(feature = "solidcraft"))]
+                        let repairable = None;
+                        (
+                            TrackedRender {
+                                result: repairable.ok_or(error),
+                                dependencies: BTreeSet::new(),
+                            },
+                            BTreeMap::new(),
+                            None,
+                            None,
+                        )
+                    }
+                    None => {
+                        let mut output = if sketch_only {
+                            render_model_sketches(&source, path.as_deref())
+                        } else if model && capture {
+                            render_model_with_history(&source, path.as_deref())
+                        } else if model {
+                            render_model_draft(&source, path.as_deref(), probe.as_deref())
+                        } else {
+                            render_tracked(&source, path.as_deref(), &overrides)
+                        };
+                        let mut solidcraft_draft = None;
+                        if model
+                            && !sketch_only
+                            && let Ok(rendered) = &mut output.result
+                        {
+                            if draft.is_none() {
+                                crate::solidcraft::preview(&source, rendered);
+                            } else if let Some(id) = solidcraft_body {
+                                solidcraft_draft =
+                                    crate::solidcraft::extrude_draft(&source, rendered, &id);
+                            }
+                        }
+                        (output, BTreeMap::new(), None, solidcraft_draft)
+                    }
                 };
                 let treatments = output
                     .result
@@ -384,23 +460,21 @@ impl Render {
                                             .is_some_and(|(target, _)| target == id)
                                 })
                                 .map(|(id, mesh)| {
-                                    (
-                                        id.clone(),
-                                        Arc::new(Geometry::with_treatments(
-                                            mesh,
-                                            draft_surface.as_ref().map_or_else(
-                                                || filleted_bodies.contains(id),
-                                                |(_, rounded)| *rounded,
-                                            ),
-                                            finished_cap_bodies.contains(id),
-                                            treatments.get(id).map_or(&[], Vec::as_slice),
-                                            rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
-                                            rendered
-                                                .sketch_walls
-                                                .get(id)
-                                                .map_or(&[], Vec::as_slice),
-                                        )),
-                                    )
+                                    let mut geometry = Geometry::with_treatments(
+                                        mesh,
+                                        draft_surface.as_ref().map_or_else(
+                                            || filleted_bodies.contains(id),
+                                            |(_, rounded)| *rounded,
+                                        ),
+                                        finished_cap_bodies.contains(id),
+                                        treatments.get(id).map_or(&[], Vec::as_slice),
+                                        rendered.move_slots.get(id).map_or(&[], Vec::as_slice),
+                                        rendered.sketch_walls.get(id).map_or(&[], Vec::as_slice),
+                                    );
+                                    if let Some(names) = face_names.remove(id) {
+                                        geometry.bind_native_faces(&names);
+                                    }
+                                    (id.clone(), Arc::new(geometry))
                                 })
                                 .collect()
                         },
@@ -408,7 +482,14 @@ impl Render {
                 } else {
                     SolidTopology::new()
                 };
-                let _ = send.send((output, RenderViews { solids }));
+                let _ = send.send((
+                    output,
+                    RenderViews {
+                        solids,
+                        solidcraft_draft,
+                        face_identity,
+                    },
+                ));
             }) {
             Ok(_) => {
                 self.running = Some(Job {
@@ -422,7 +503,7 @@ impl Render {
             }
             Err(error) => {
                 if let Some(version) = draft {
-                    version.publish(tab, Err(error.to_string()), SolidTopology::new());
+                    version.publish(tab, Err(error.to_string()), RenderViews::default());
                 } else if sketch_only {
                     tab.preview
                         .finish_sketches(revision, Err(error.to_string()));
@@ -446,6 +527,7 @@ impl PreviewResult {
         filleted: &BTreeSet<String>,
         finished_caps: &BTreeSet<String>,
     ) {
+        self.face_identity = None;
         self.solids = rendered
             .bodies
             .iter()

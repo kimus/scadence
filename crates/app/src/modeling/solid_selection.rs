@@ -214,11 +214,19 @@ pub fn clear(tab: &mut Tab) -> bool {
     !selection.is_empty()
 }
 
-pub fn preview_replaced(tab: &mut Tab) {
+pub fn preview_replaced(tab: &mut Tab, previous: Option<&crate::render::SolidTopology>) {
     tab.model_ui.extrude_face_hint = None;
     tab.model_ui.before_solid_press = None;
     clear_hover(tab);
-    tab.model_ui.selection.faces.clear();
+    tab.model_ui.selection.faces.retain_mut(|(body, patch)| {
+        let remap = || {
+            let name = previous?.get(body)?.native_face(*patch)?;
+            tab.preview.solids.get(body)?.patch_for_native_face(name)
+        };
+        let Some(next) = remap() else { return false };
+        *patch = next;
+        true
+    });
     tab.model_ui.selection.edges.clear();
     tab.model_ui.selection.opening_batch.clear();
     tab.model_ui.selection.regions.clear();

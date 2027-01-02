@@ -24,6 +24,25 @@ pub struct Dimension {
 
 pub fn plan(source: &str, path: Option<&Path>) -> Result<Vec<Step>, String> {
     let model = model::read(source)?;
+    let parameters = model.parameter_source(source);
+    with_resolver(path, &DiskFiles::default(), |resolver, directory| {
+        Ok(plan_with(source, &model, |fields| {
+            sketch_values(&parameters, fields, resolver, directory)
+        }))
+    })
+}
+
+fn plan_source(source: &str) -> Result<Vec<Step>, String> {
+    let model = model::read(source)?;
+    let evaluate = crate::source_scalar_evaluator(&model, source)?;
+    Ok(plan_with(source, &model, evaluate))
+}
+
+fn plan_with(
+    source: &str,
+    model: &model::Model,
+    evaluate: impl Fn(&[&str]) -> Result<Vec<f64>, String>,
+) -> Vec<Step> {
     let mut entries = Vec::new();
     for sketch in &model.sketches {
         let mut fields = Vec::new();
@@ -119,34 +138,30 @@ pub fn plan(source: &str, path: Option<&Path>) -> Result<Vec<Step>, String> {
         ));
     }
     entries.sort_by_key(|(step, _)| step.declaration.start);
-    let parameters = model.parameter_source(source);
-    with_resolver(path, &DiskFiles::default(), |resolver, directory| {
-        Ok(entries
-            .into_iter()
-            .map(|(mut step, fields)| {
-                if !fields.is_empty() {
-                    let expressions: Vec<_> = fields
-                        .iter()
-                        .map(|(_, span)| source[(*span).clone()].trim())
-                        .collect();
-                    step.dimensions = sketch_values(&parameters, &expressions, resolver, directory)
-                        .map(|values| {
-                            fields
-                                .into_iter()
-                                .zip(expressions)
-                                .zip(values)
-                                .map(|(((label, _), expression), value)| Dimension {
-                                    label,
-                                    expression: expression.into(),
-                                    value,
-                                })
-                                .collect()
-                        });
-                }
-                step
-            })
-            .collect())
-    })
+    entries
+        .into_iter()
+        .map(|(mut step, fields)| {
+            if !fields.is_empty() {
+                let expressions: Vec<_> = fields
+                    .iter()
+                    .map(|(_, span)| source[(*span).clone()].trim())
+                    .collect();
+                step.dimensions = evaluate(&expressions).map(|values| {
+                    fields
+                        .into_iter()
+                        .zip(expressions)
+                        .zip(values)
+                        .map(|(((label, _), expression), value)| Dimension {
+                            label,
+                            expression: expression.into(),
+                            value,
+                        })
+                        .collect()
+                });
+            }
+            step
+        })
+        .collect()
 }
 
 /// Evaluate the committed state after a step from this same source snapshot.
@@ -177,21 +192,40 @@ impl Replay {
         })
     }
 
+    pub fn new_from_source(source: String, path: Option<PathBuf>) -> Result<Self, String> {
+        let steps = plan_source(&source)?;
+        Ok(Self {
+            source,
+            path,
+            steps,
+            next: 0,
+        })
+    }
+
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
 
     pub fn advance(&mut self) -> Option<Result<crate::Rendered, String>> {
+        self.advance_with(|source, path, step| match step {
+            Some(step) => render_boundary(source, path, step).result,
+            None => crate::render_model(source, path).result,
+        })
+    }
+
+    pub fn advance_with(
+        &mut self,
+        render: impl FnOnce(&str, Option<&Path>, Option<&Step>) -> Result<crate::Rendered, String>,
+    ) -> Option<Result<crate::Rendered, String>> {
         let step = self.steps.get(self.next)?;
         self.next += 1;
         let result = (|| {
             step.dimensions.as_ref().map_err(Clone::clone)?;
-            let render = if self.next == self.steps.len() {
-                crate::render_model(&self.source, self.path.as_deref())
-            } else {
-                render_boundary(&self.source, self.path.as_deref(), step)
-            }
-            .result?;
+            let render = render(
+                &self.source,
+                self.path.as_deref(),
+                (self.next != self.steps.len()).then_some(step),
+            )?;
             if let Some((binding, issue)) =
                 render.step_issues.iter().find(|(_, issue)| !issue.blocked)
             {
@@ -272,6 +306,26 @@ fn feature_fields(geometry: &Geometry) -> Vec<Field<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_replay_resolves_dimensions_and_exposes_each_boundary() {
+        let source = "// scadence-model:1\nconst width = parameter(10);\nconst plate = box({ size: [width * 2, 10, 4] });\nconst cutter = box({ size: [1, 1, 1] });\nview({ items: { cutter: { visible: false } } });";
+        let mut replay = Replay::new_from_source(source.into(), None).unwrap();
+        assert_eq!(replay.steps()[0].dimensions.as_ref().unwrap()[0].value, 20.);
+        assert_eq!(
+            replay
+                .advance_with(|source, _, boundary| {
+                    let end = boundary.unwrap().declaration.end;
+                    assert!(source[..end].contains("const plate"));
+                    assert!(!source[..end].contains("const cutter"));
+                    Err("stop".into())
+                })
+                .unwrap()
+                .unwrap_err(),
+            "Box plate: stop"
+        );
+        assert!(replay.advance_with(|_, _, _| unreachable!()).is_none());
+    }
 
     #[test]
     fn replays_the_authored_pegboard_order_and_references() {

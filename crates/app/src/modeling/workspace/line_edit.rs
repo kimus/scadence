@@ -2,6 +2,14 @@ use std::ops::Range;
 
 use super::*;
 
+fn scalars() -> model::face::LineEditScalars {
+    if crate::solidcraft::preferred() {
+        model::face::LineEditScalars::Source
+    } else {
+        model::face::LineEditScalars::OpenScad
+    }
+}
+
 pub(super) struct Preview {
     revision: crate::tabs::RenderRevision,
     span: [[f64; 2]; 2],
@@ -32,7 +40,8 @@ pub(super) fn preview(
             let edit = edit?;
             let source = &tab.document.edit.text;
             let model = model::read(source)?;
-            let (range, replacement, replaces_expression) = edit.source_edit(&model, id, source)?;
+            let (range, replacement, replaces_expression) =
+                edit.source_edit_with(&model, id, source, scalars())?;
             Ok(Preview {
                 revision: tab.render_revision(),
                 span: edit.span,
@@ -74,7 +83,7 @@ pub(super) fn delete(tab: &mut Tab) {
         let source = &tab.document.edit.text;
         let model = model::read(source)?;
         let (range, replacement) =
-            model::face::delete_lines(&model, id, source, &s.selected_lines)?;
+            model::face::delete_lines_with(&model, id, source, &s.selected_lines, scalars())?;
         let empty = model
             .sketch(id)
             .is_some_and(|sketch| sketch.keys.len() == s.selected_lines.len());

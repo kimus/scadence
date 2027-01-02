@@ -66,6 +66,16 @@ impl ImportedMesh {
         Ok(Self { vertices, faces })
     }
 
+    /// The file already contains the validated vertices and winding; no CAD evaluator is needed.
+    pub fn viewport_mesh(&self) -> std::io::Result<scadence_viewport::Mesh> {
+        let vertices: Vec<_> = self
+            .vertices
+            .iter()
+            .map(|point| point.map(f64::from))
+            .collect();
+        scadence_viewport::Mesh::from_triangles(&vertices, &self.faces)
+    }
+
     pub(super) fn reach(&self) -> f64 {
         self.vertices
             .iter()

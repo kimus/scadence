@@ -35,7 +35,6 @@ pub struct ModelUi {
     visibility_revision: Option<crate::document::Revision>,
     pub history: bool,
     pub parameters: parameters::Parameters,
-    pub items_closed: bool,
     collapsed_groups: BTreeSet<ItemKind>,
     open_history: Option<String>,
     split_open: bool,
@@ -75,11 +74,10 @@ fn append(tab: &mut Tab, source: &str) {
 }
 
 pub fn items_width(viewport_width: f32) -> f32 {
-    (viewport_width * 0.42).clamp(125.0, 213.0)
+    (viewport_width * 0.42).clamp(185.0, 213.0)
 }
 
-pub fn left_overlay(tab: &Tab, kit: &Kit, viewport_width: f32) -> El {
-    let id = tab.id;
+pub fn left_overlay(state: &State, tab: &Tab, kit: &Kit, viewport_width: f32, top: f32) -> El {
     let toggle = IconButton::from_el_with(|ink| {
         let mut shape = Shape::new();
         for (y, right) in [(3.0, 15.0), (7.0, 12.0), (11.0, 12.0), (15.0, 15.0)] {
@@ -88,37 +86,22 @@ pub fn left_overlay(tab: &Tab, kit: &Kit, viewport_width: f32) -> El {
         canvas(shape).size(18.0, 18.0).inert()
     })
     .label("Items")
-    .expanded(!tab.model_ui.items_closed)
+    .expanded(!state.items_closed)
     .side(34.0)
-    .on_press(move |state: &mut State| {
-        if let Some(tab) = state.tabs.get_mut(id) {
-            tab.model_ui.items_closed = !tab.model_ui.items_closed;
-        }
-    })
+    .on_press(|state: &mut State| state.items_closed = !state.items_closed)
     .build(kit)
     .key("model-items-toggle");
     let mut rail = row()
         .key("model-left-overlay")
-        .pin(Some(8.0), Some(8.0), None, Some(8.0))
+        .pin(Some(8.0), Some(top), None, Some(8.0))
         .items_start()
         .gap(6.0);
-    if !tab.model_ui.items_closed {
-        rail = rail.child(drawer(
+    if !state.items_closed {
+        rail = rail.child(crate::files::navigator(
+            state,
             kit,
-            "model-items",
-            "Items",
             items_width(viewport_width),
-            close_button(
-                kit,
-                "model-items-close",
-                "Close Items",
-                move |state: &mut State| {
-                    if let Some(tab) = state.tabs.get_mut(id) {
-                        tab.model_ui.items_closed = true;
-                    }
-                },
-            ),
-            items(tab, kit),
+            || items(tab, kit),
         ));
     }
     let toolbar = col()
@@ -169,7 +152,19 @@ fn visibility_button(tab: &Tab, item: &model::Item, key: &str, kit: &Kit) -> El 
     let id = tab.id;
     let item_id = item.id.clone();
     let hidden = item.hidden;
-    let label = format!("{} {}", if hidden { "Show" } else { "Hide" }, item.name);
+    eye_button(kit, &item.name, hidden, move |state, tx| {
+        toggle_visibility(state, id, &item_id, tx)
+    })
+    .key(format!("model-item-eye-{key}"))
+}
+
+pub(crate) fn eye_button(
+    kit: &Kit,
+    name: &str,
+    hidden: bool,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let label = format!("{} {name}", if hidden { "Show" } else { "Hide" });
     IconButton::from_el_with(move |ink| {
         let pupil = (0..=16)
             .map(|i| {
@@ -205,9 +200,8 @@ fn visibility_button(tab: &Tab, item: &model::Item, key: &str, kit: &Kit) -> El 
     .help(label)
     .variant(rune_kit_core::IconButtonVariant::GhostMuted)
     .side(22.0)
-    .on_press(move |state: &mut State, tx: &mut Tx| toggle_visibility(state, id, &item_id, tx))
+    .on_press(action)
     .build(kit)
-    .key(format!("model-item-eye-{key}"))
 }
 
 fn displayed_model(tab: &Tab) -> Result<model::Model, String> {
@@ -412,7 +406,12 @@ fn delete_item(tab: &mut Tab, item_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn close_button(kit: &Kit, key: &str, label: &str, action: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn close_button(
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
     IconButton::from_el_with(|ink| {
         let cross = Shape::new()
             .stroke(vec![[5.0, 5.0], [13.0, 13.0]], 1.5, ink)
@@ -2203,6 +2202,27 @@ fn result_panel(kit: &Kit, feature: &model::Feature, kind: &str) -> El {
 }
 
 fn drawer(kit: &Kit, key: &str, title: &str, width: f32, close: El, content: El) -> El {
+    drawer_with_header(
+        kit,
+        key,
+        text(title)
+            .font(type_::TITLE)
+            .color(tok::theme(true).text)
+            .grow(1.0),
+        width,
+        close,
+        content,
+    )
+}
+
+pub(crate) fn drawer_with_header(
+    kit: &Kit,
+    key: &str,
+    header: El,
+    width: f32,
+    close: El,
+    content: El,
+) -> El {
     let theme = tok::theme(true);
     let pane = col()
         .key(key)
@@ -2216,13 +2236,7 @@ fn drawer(kit: &Kit, key: &str, title: &str, width: f32, close: El, content: El)
         .radius(9.0)
         .border(1.0, theme.card_border)
         .hit()
-        .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .child(text(title).grow(1.0).font(type_::TITLE).color(theme.text))
-                .child(close),
-        )
+        .child(row().items_center().gap(6.0).child(header).child(close))
         .child(
             col()
                 .w_full()

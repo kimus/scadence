@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::{self, type_};
-use rune::{El, FileDialogOptions, MenuItem, ScrollSpec, Tx, col, row, text};
+use rune::{El, FileDialogOptions, MenuItem, Tx, col, row, text};
 use rune_kit_core::{Button, Kit};
 
 use crate::{
@@ -16,6 +16,8 @@ pub const SCROLL_Y: &str = "scroll-scroll-area/scroll";
 pub(crate) struct MenuAvailability {
     pub movie: bool,
     pub export: bool,
+    #[cfg(feature = "solidcraft")]
+    pub studio: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +47,8 @@ impl MenuState {
                             |model| !model.sketches.is_empty() || !model.features.is_empty(),
                         ),
                     export: tab.document.is_model() || tab.document.is_scad(),
+                    #[cfg(feature = "solidcraft")]
+                    studio: crate::studio::available(tab),
                 });
         if available != self.available {
             self.available = available;
@@ -80,6 +84,11 @@ pub fn menu(available: MenuAvailability) -> Vec<MenuItem<State>> {
             .id("file-export")
             .menu("File")
             .enabled(available.export),
+        #[cfg(feature = "solidcraft")]
+        MenuItem::new("Studio…", crate::studio::open)
+            .id("file-studio")
+            .menu("File")
+            .enabled(available.studio),
         MenuItem::new("Export Build Movie…", crate::movie::choose_output)
             .id("file-export-build-movie")
             .menu("File")
@@ -431,7 +440,75 @@ pub fn tab_strip(state: &State, kit: &Kit) -> El {
     stack
 }
 
-pub fn tree(state: &State) -> El {
+pub(crate) fn navigator(state: &State, kit: &Kit, width: f32, items: impl FnOnce() -> El) -> El {
+    let header = row()
+        .grow(1.0)
+        .gap(4.0)
+        .child(
+            Button::new("Items")
+                .disabled(!state.project_tab)
+                .on_press(|s: &mut State| s.project_tab = false)
+                .build(kit)
+                .key("panel-items-tab"),
+        )
+        .child(
+            Button::new("Project")
+                .disabled(state.project_tab)
+                .on_press(|s: &mut State| s.project_tab = true)
+                .build(kit)
+                .key("panel-project-tab"),
+        );
+    let content = if state.project_tab {
+        tree(state)
+    } else {
+        items()
+    };
+    crate::modeling::drawer_with_header(
+        kit,
+        "model-items",
+        header,
+        width,
+        crate::modeling::close_button(kit, "model-items-close", "Close panel", |s| {
+            s.items_closed = true
+        }),
+        content,
+    )
+}
+
+pub(crate) fn non_model_navigator(state: &State, kit: &Kit) -> El {
+    let mut rail = row()
+        .key("file-navigator")
+        .pin(Some(8.), Some(8.), None, Some(8.))
+        .items_start()
+        .gap(6.);
+    if !state.items_closed {
+        rail = rail.child(navigator(state, kit, 213., || {
+            text("No model items").color(kit.c.text_muted)
+        }));
+    }
+    rail.child(
+        Button::new(if state.items_closed {
+            "Open panel"
+        } else {
+            "Hide panel"
+        })
+        .on_press(|s: &mut State| s.items_closed = !s.items_closed)
+        .build(kit)
+        .key("model-items-toggle"),
+    )
+}
+
+pub(crate) fn error_banner(state: &State, kit: &Kit) -> Option<El> {
+    state.file_error.as_ref().map(|error| {
+        row()
+            .key("file-error")
+            .w_full()
+            .padding(8.)
+            .child(text(error).font(type_::BODY).color(kit.c.danger.fg).wrap())
+    })
+}
+
+fn tree(state: &State) -> El {
     let theme = tok::theme(true);
     let mut list = col().w_full();
     if let Some(root) = state.project.root() {
@@ -507,17 +584,5 @@ pub fn tree(state: &State) -> El {
                 .color(theme.text_secondary),
         );
     }
-    let mut pane = col().grow(1.0).min_h(0.0).gap(8.0).child(
-        col()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(list),
-    );
-    if let Some(error) = &state.file_error {
-        pane = pane.child(text(error.clone()).font(type_::BODY).color(theme.text));
-    }
-    pane
+    list.key("project-tree")
 }
