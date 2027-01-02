@@ -64,6 +64,20 @@ pub(super) fn save_design(source: &str, path: &std::path::Path) -> Result<(), St
     native::save_design(design_commands(source, &model)?, &bodies, path)
 }
 
+pub(crate) fn studio_candidates(
+    source: &str,
+) -> Result<solidcraft_engine::render::ProductScene, String> {
+    let model = model::read(source)?;
+    let bodies: Vec<_> = model
+        .bodies()
+        .filter(|feature| !matches!(feature.geometry, Geometry::Imported(_)))
+        .map(|feature| (feature.body.id.as_str(), false))
+        .collect();
+    native::with_visible_design(design_commands(source, &model)?, &bodies, |session| {
+        solidcraft_engine::product_scene::extract(session).map_err(|error| error.to_string())
+    })
+}
+
 /// Recover only editable sketch diagnostics after a rejected desktop preview. No solid
 /// is regenerated here; export and replay still receive the original failure.
 pub(crate) fn repairable_preview(source: &str, error: &str) -> Option<Rendered> {
@@ -454,6 +468,53 @@ fn separated((lo, hi): ([f32; 3], [f32; 3]), (other_lo, other_hi): ([f32; 3], [f
 
 #[cfg(test)]
 mod tests {
+    const STUDIO_FIXTURE: &str = include_str!("../../tests/fixtures/solidcraft/studio.scadence");
+
+    fn studio_scene() -> Result<solidcraft_engine::render::ProductScene, String> {
+        let model = super::model::read(STUDIO_FIXTURE)?;
+        crate::studio_backend::Visibility::from_model(&model)
+            .scene(&super::studio_candidates(STUDIO_FIXTURE)?)
+    }
+
+    #[test]
+    fn studio_scene_preserves_smooth_normals_and_visible_bodies() {
+        let scene = studio_scene().unwrap();
+        let mut names: Vec<_> = scene.meshes.iter().map(|body| body.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["backdrop", "print"]);
+        assert!(scene.bounds.max.x < 99., "hidden body changed the framing");
+        let print = scene
+            .meshes
+            .iter()
+            .find(|body| body.name == "print")
+            .unwrap();
+        let mesh = &print.mesh;
+        assert_eq!(mesh.normals.len(), mesh.positions.len());
+        assert!(mesh.triangles.iter().any(|ids| {
+            let [a, b, c] = ids.map(|id| mesh.normals[id as usize]);
+            // Radial normals that vary within a wall triangle allow smooth shading.
+            [a, b, c].iter().all(|n| n.z.abs() < 1e-6)
+                && (a.x - b.x).abs() + (a.y - b.y).abs() + (a.x - c.x).abs() + (a.y - c.y).abs()
+                    > 0.01
+        }));
+    }
+
+    #[test]
+    #[ignore = "writes the native scene for the standalone Studio renderer probe"]
+    fn capture_studio_probe_scene() {
+        let Some(path) = std::env::var_os("SCADENCE_STUDIO_PROBE_SCENE") else {
+            return;
+        };
+        let scene = studio_scene().unwrap();
+        let meshes: Vec<_> = scene
+            .meshes
+            .iter()
+            .map(|body| (body.name.as_str(), body.mesh.as_ref()))
+            .collect();
+        let file = std::fs::File::create_new(path).unwrap();
+        serde_json::to_writer(file, &meshes).unwrap();
+    }
+
     #[test]
     fn matching_duplicate_dimensions_keep_the_parameter_as_driver() {
         let source = include_str!("../../../../examples/constrained-bracket.scadence").replacen(

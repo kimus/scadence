@@ -1,0 +1,5 @@
+// scadence-model:1
+const print = cylinder({ at: [0, 0, 0], radius: 12, height: 24 });
+const backdrop = box({ at: [-9, 17, 0], size: [18, 3, 20] });
+const hidden = box({ at: [100, 0, 0], size: [6, 6, 6] });
+view({ items: { hidden: { visible: false } } });

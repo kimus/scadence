@@ -402,6 +402,14 @@ impl Compositor<State> for Preview {
             return;
         };
         let visual = tab.document.is_model();
+        #[cfg(feature = "solidcraft")]
+        let studio = frame.rt.state.studio.as_ref();
+        #[cfg(feature = "solidcraft")]
+        let shot = studio.map(crate::studio::Session::shot);
+        #[cfg(feature = "solidcraft")]
+        let in_studio = shot.is_some();
+        #[cfg(not(feature = "solidcraft"))]
+        let in_studio = false;
         let Camera {
             yaw,
             pitch,
@@ -412,7 +420,11 @@ impl Compositor<State> for Preview {
         } = tab.camera;
         let [_, _, width, height] = frame
             .rt
-            .presented("preview-surface")
+            .presented(if in_studio {
+                "studio-preview"
+            } else {
+                "preview-surface"
+            })
             .map_or([0.0, 0.0, 1.0, 1.0], |(rect, _)| rect);
         let size = preview_pixels(
             [width, height],
@@ -443,6 +455,8 @@ impl Compositor<State> for Preview {
             } else {
                 Framing::EMPTY_SOLID
             });
+        #[cfg(feature = "solidcraft")]
+        let framing = studio.map_or(framing, |studio| studio_framing(tab, studio));
         let drawables = tab
             .preview
             .bodies
@@ -473,7 +487,42 @@ impl Compositor<State> for Preview {
             );
         let mut count = 0;
         let mut surfaces = Vec::new();
+        let mut materials = Vec::new();
         for (body, mesh, surface, scad_preview) in drawables {
+            #[cfg(feature = "solidcraft")]
+            if let Some(studio) = studio {
+                let Some(color) = body.and_then(|id| studio.viewport_color(id)) else {
+                    continue;
+                };
+                // No drafts, guide strokes or selection effects in the Studio view.
+                let Some(surface) = surface else { continue };
+                if self
+                    .models
+                    .get(count)
+                    .is_none_or(|model| !Arc::ptr_eq(&model.mesh, mesh) || model.framing != framing)
+                {
+                    let uploaded = upload(device, mesh, framing, Some(surface));
+                    if count == self.models.len() {
+                        self.models.push(uploaded);
+                    } else {
+                        self.models[count] = uploaded;
+                    }
+                }
+                let model = &mut self.models[count];
+                model.visible = true;
+                model.boolean_ghost = false;
+                model.selected_patches.clear();
+                surfaces.push(None);
+                let selected = body.is_some_and(|id| studio.selected(id));
+                materials.push(u32::from_be_bytes([
+                    if selected { 3 } else { 1 },
+                    color[0],
+                    color[1],
+                    color[2],
+                ]));
+                count += 1;
+                continue;
+            }
             surfaces.push(surface.cloned());
             let surface = surface.map(Arc::as_ref);
             let movie_ghost = body.is_some_and(|id| tab.movie_visual.ghost.as_ref() == Some(id));
@@ -555,10 +604,11 @@ impl Compositor<State> for Preview {
                     .selected_patches
                     .extend(surface.treatment_patches(binding));
             }
+            materials.push(u32::from(accented));
             count += 1;
         }
         self.models.truncate(count);
-        if let Some(revision) = tab.preview.sketch_revision.filter(|_| visual) {
+        if let Some(revision) = tab.preview.sketch_revision.filter(|_| visual && !in_studio) {
             if self
                 .sketches
                 .as_ref()
@@ -605,19 +655,41 @@ impl Compositor<State> for Preview {
         });
         let axis_length = (3.4 / zoom).max(4.0);
         let perspective = perspective_strength(projection_angle(tab), zoom);
+        let orbit = [yaw, pitch, zoom * 0.84, 2.0 / side];
+        let origin_step = [x, y, z, step as f32];
+        #[cfg(feature = "solidcraft")]
+        let (orbit, fit, pan, perspective, origin_step) = if let Some(shot) = shot {
+            let [focal, height_fit, perspective] = studio_lens([width, height], shot.zoom);
+            let (sin, cos) = shot.light_box.rotation.to_radians().sin_cos();
+            let light = [
+                -0.4 * cos - 0.65 * sin,
+                -0.4 * sin + 0.65 * cos,
+                -0.65,
+                shot.light_box.brightness.sqrt(),
+            ];
+            (
+                [shot.yaw, -shot.pitch, focal, orbit[3]],
+                [height_fit / width.max(1.), height_fit / height.max(1.)],
+                shot.pan,
+                perspective,
+                light,
+            )
+        } else {
+            (orbit, fit, pan, perspective, origin_step)
+        };
         frame.prepare_ui();
         frame.queue.write_buffer(
             &scene.camera,
             0,
             bytemuck::cast_slice(&[
-                yaw,
-                pitch,
-                zoom * 0.84,
-                2.0 / side,
-                x,
-                y,
-                z,
-                step as f32,
+                orbit[0],
+                orbit[1],
+                orbit[2],
+                orbit[3],
+                origin_step[0],
+                origin_step[1],
+                origin_step[2],
+                origin_step[3],
                 fit[0],
                 fit[1],
                 axis_length,
@@ -669,11 +741,12 @@ impl Compositor<State> for Preview {
             });
             pass.set_pipeline(&scene.draw);
             pass.set_bind_group(0, &scene.draw_group, &[]);
-            for (model, surface) in self
+            for ((model, surface), &material) in self
                 .models
                 .iter()
                 .zip(&surfaces)
-                .filter(|(model, _)| model.visible)
+                .zip(&materials)
+                .filter(|((model, _), _)| model.visible)
             {
                 pass.set_vertex_buffer(0, model.buffer.slice(..));
                 let end = model.mesh.indices.len() as u32;
@@ -690,7 +763,6 @@ impl Compositor<State> for Preview {
                     }
                 }
                 if first < end {
-                    let material = u32::from(model.accented);
                     pass.draw(first..end, material..material + 1);
                 }
             }
@@ -703,7 +775,9 @@ impl Compositor<State> for Preview {
             pass.set_bind_group(0, &scene.draw_group, &[]);
             // Keep the coarse extent; each square is divided into five (see vs_guides).
             let half_grid = if perspective > 0. { 32 } else { 16 };
-            pass.draw(0..4 * (2 * half_grid * 5 + 1) + 6, 0..1);
+            if !in_studio {
+                pass.draw(0..4 * (2 * half_grid * 5 + 1) + 6, 0..1);
+            }
             if let Some(buffer) = self
                 .sketches
                 .as_ref()
@@ -841,6 +915,84 @@ fn minor_grid_step(radius: f64, zoom: f32) -> f64 {
         .find(|factor| decade * factor >= desired)
         .unwrap_or(10.0);
     decade * factor / 5.
+}
+
+#[cfg(feature = "solidcraft")]
+fn studio_lens([width, height]: [f32; 2], zoom: f32) -> [f32; 3] {
+    let distance = (crate::studio_backend::DISTANCE_IN_SPANS * 2.) as f32 / zoom;
+    let focal = 1. / ((crate::studio_backend::FOV * 0.5).tan() as f32 * distance);
+    // Same vertical FOV and 16:9 composition as the final image, fitted to the viewport.
+    [
+        focal,
+        (width * (9. / 16.)).min(height).max(1.),
+        distance.recip(),
+    ]
+}
+
+#[cfg(feature = "solidcraft")]
+fn studio_projection(mut frame: Framing, shot: crate::studio::Shot, size: [f32; 2]) -> Projection {
+    for (center, pan) in frame.center.iter_mut().zip(shot.pan) {
+        *center += f64::from(pan) * frame.radius;
+    }
+    let [focal, height_fit, perspective] = studio_lens(size, shot.zoom);
+    let mut projection = Projection::new(frame, shot.yaw, -shot.pitch, 1., size);
+    projection.scale = f64::from(focal * height_fit * 0.5) / frame.radius;
+    projection.perspective = f64::from(perspective) / frame.radius;
+    projection
+}
+
+#[cfg(feature = "solidcraft")]
+pub(crate) fn studio_pan(shot: &mut crate::studio::Shot, size: [f32; 2], delta: [f32; 2]) {
+    let frame = Framing {
+        center: [0.; 3],
+        radius: 1.,
+    };
+    let offset = studio_projection(frame, *shot, size).pan_delta(delta);
+    for (pan, offset) in shot.pan.iter_mut().zip(offset) {
+        *pan += offset as f32;
+    }
+}
+
+#[cfg(feature = "solidcraft")]
+pub(crate) fn studio_pick<'a>(
+    tab: &'a crate::tabs::Tab,
+    studio: &crate::studio::Session,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<&'a str> {
+    let ray = studio_projection(studio_framing(tab, studio), studio.shot(), size).ray(point);
+    let mut depth = f64::INFINITY;
+    let mut picked = None;
+    for (id, geometry) in &tab.preview.solids {
+        if studio.viewport_color(id).is_some()
+            && let Some(hit) = geometry.hit(ray, depth)
+        {
+            depth = hit.depth;
+            picked = Some(id.as_str());
+        }
+    }
+    picked
+}
+
+#[cfg(feature = "solidcraft")]
+fn studio_framing(tab: &crate::tabs::Tab, studio: &crate::studio::Session) -> Framing {
+    tab.preview
+        .solids
+        .iter()
+        .filter_map(|(id, geometry)| {
+            studio.viewport_color(id)?;
+            geometry.aabb()
+        })
+        .reduce(|(lo, hi), (a, b)| {
+            (
+                std::array::from_fn(|i| lo[i].min(a[i])),
+                std::array::from_fn(|i| hi[i].max(b[i])),
+            )
+        })
+        .map_or(Framing::EMPTY_SOLID, |(lo, hi)| Framing {
+            center: std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
+            radius: ((0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt() * 0.5).max(0.005),
+        })
 }
 
 pub fn bounds(mesh: &Mesh) -> Framing {
@@ -1128,7 +1280,7 @@ impl Scene {
         };
         let draw_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[camera_entry(gpu::ShaderStages::VERTEX)],
+            entries: &[camera_entry(gpu::ShaderStages::VERTEX_FRAGMENT)],
         });
         let draw_group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: None,

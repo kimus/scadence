@@ -379,6 +379,11 @@ fn on_box_plane(triangle: Triangle, bounds: Option<Bounds>, tolerance: f64) -> b
 }
 
 impl Geometry {
+    #[cfg(feature = "solidcraft")]
+    pub(crate) fn aabb(&self) -> Option<([f64; 3], [f64; 3])> {
+        self.bounds.map(|bounds| (bounds.lo, bounds.hi))
+    }
+
     #[cfg(test)]
     pub fn new(mesh: &Mesh, filleted_box: bool, finished_cap: bool) -> Self {
         Self::with_treatments(mesh, filleted_box, finished_cap, &[], &[], &[])

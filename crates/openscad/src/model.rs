@@ -45,6 +45,10 @@ pub use sketch::{Drawing, FaceAttachment, LineEnd, Sketch};
 mod view;
 pub use split::SplitPlane;
 use view::View;
+pub use view::{
+    LightPreset, MaterialPreset, StudioCamera, StudioColor, StudioLighting, StudioMaterial,
+    StudioResolution, StudioSettings,
+};
 
 const HEADER: &str = "// scadence-model:1";
 pub const STARTER: &str = "// scadence-model:1\n";
@@ -1017,6 +1021,46 @@ impl Model {
         View::name_edit(self.view.as_ref(), source, id, name)
     }
 
+    pub fn geometry_source<'a>(&self, source: &'a str) -> std::borrow::Cow<'a, str> {
+        let Some(view) = &self.view else {
+            return source.trim().into();
+        };
+        let before = source[..view.declaration.start].trim_end();
+        let after = source[view.declaration.end..].trim_start();
+        if after.is_empty() {
+            return before.trim_start().into();
+        }
+        format!("{}\n{}", before.trim_start(), after.trim_end()).into()
+    }
+
+    pub fn studio_settings(&self) -> Option<&StudioSettings> {
+        self.view.as_ref()?.studio.as_ref()
+    }
+
+    pub fn studio_material(&self, id: &str) -> Option<StudioMaterial> {
+        self.view.as_ref()?.get(id)?.material
+    }
+
+    pub fn studio_edit(
+        &self,
+        source: &str,
+        settings: &StudioSettings,
+    ) -> Result<(Range<usize>, String), String> {
+        View::studio_edit(self.view.as_ref(), source, settings)
+    }
+
+    pub fn studio_material_edit(
+        &self,
+        source: &str,
+        id: &str,
+        material: Option<StudioMaterial>,
+    ) -> Result<(Range<usize>, String), String> {
+        if !self.bodies().any(|feature| feature.body.id == id) {
+            return Err("Studio materials need a finished solid".into());
+        }
+        View::material_edit(self.view.as_ref(), source, id, material)
+    }
+
     pub fn deletion_edit(
         &self,
         source: &str,
@@ -1024,8 +1068,12 @@ impl Model {
         id: &str,
     ) -> (Range<usize>, String) {
         let mut edits = vec![(declaration, String::new())];
-        if let Some(span) = self.view.as_ref().and_then(|view| view.removal(id)) {
-            edits.push((span, String::new()));
+        if let Some(edit) = self
+            .view
+            .as_ref()
+            .and_then(|view| view.deletion_edit(source, id))
+        {
+            edits.push(edit);
         }
         edits.sort_by_key(|(span, _)| span.start);
         let range = edits.first().unwrap().0.start..edits.last().unwrap().0.end;

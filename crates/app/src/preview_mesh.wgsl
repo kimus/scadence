@@ -42,9 +42,16 @@ fn project(p: vec3<f32>) -> vec4<f32> {
 }
 
 @fragment fn fs(v: Vertex) -> @location(0) vec4<f32> {
-    let sun = normalize(vec3(-0.4, 0.65, -0.65));
+    let studio = (v.accented & 0x1000000u) != 0u;
+    let sun = normalize(select(vec3(-0.4, 0.65, -0.65), camera.origin_step.xyz, studio));
     let normal = v.normal / max(length(v.normal), 0.0001);
     let shade = 0.35 + 0.65 * max(0.0, dot(normal, sun));
+    if studio {
+        let rgb = vec3<f32>(vec3<u32>(v.accented >> 16u, v.accented >> 8u, v.accented) & vec3<u32>(255u)) / 255.0;
+        let selected = (v.accented & 0x2000000u) != 0u;
+        let lit = min(vec3(1.0), shade * camera.origin_step.w * rgb);
+        return vec4(select(lit, mix(lit, vec3(0.19, 0.70, 0.90) * shade, 0.45), selected), 1.0);
+    }
     let base = select(vec3(0.64, 0.68, 0.72), vec3(0.19, 0.70, 0.90), v.accented != 0u);
     return vec4(shade * base, 1.0);
 }

@@ -4,7 +4,7 @@ mod cache;
 #[cfg(feature = "solidcraft")]
 mod direct;
 #[cfg(feature = "solidcraft")]
-pub(crate) use direct::repairable_preview;
+pub(crate) use direct::{repairable_preview, studio_candidates};
 #[cfg(feature = "solidcraft")]
 mod native;
 mod translate;

@@ -1,0 +1,94 @@
+diff --git a/crates/gpu/src/path/mod.rs b/crates/gpu/src/path/mod.rs
+index 4aa66dc0..489649e5 100644
+--- a/crates/gpu/src/path/mod.rs
++++ b/crates/gpu/src/path/mod.rs
+@@ -1496,6 +1496,7 @@ struct Task {
+     context: Arc<Context>,
+     /// The point the uploaded geometry and every position in the parameters are relative to.
+     origin: Vec3,
++    print_layer_phase: f32,
+     request: ImageRequest,
+     output_request: ImageRequest,
+     options: JobOptions,
+@@ -1780,6 +1781,11 @@ impl Task {
+             has_textures,
+             context,
+             origin,
++            print_layer_phase: if std::env::var_os("SOLIDCRAFT_STUDIO_PRINT_PROBE").is_some() {
++                1.0 + (origin.z / 0.32).rem_euclid(1.0) as f32
++            } else {
++                0.0
++            },
+             request,
+             output_request,
+             options,
+@@ -1985,7 +1991,7 @@ impl Task {
+         // z carries the indirect clamp as f32 bits (zero is off). Validation keeps a set limit a
+         // normal f32, so it never rounds to zero here.
+         let clamp = self.options.clamp_indirect.map_or(0, |limit| (limit as f32).to_bits());
+-        for value in [page.start, page.pixels, clamp, 0] {
++        for value in [page.start, page.pixels, clamp, self.print_layer_phase.to_bits()] {
+             bytes.extend_from_slice(&value.to_le_bytes());
+         }
+         Ok(())
+diff --git a/crates/gpu/src/path/path.wgsl b/crates/gpu/src/path/path.wgsl
+index 84ea2df7..be1788b1 100644
+--- a/crates/gpu/src/path/path.wgsl
++++ b/crates/gpu/src/path/path.wgsl
+@@ -42,7 +42,7 @@ struct Params {
+     punctual_lights: array<PunctualLight,8>,
+     studio_weights: vec4<f32>,
+     // Global first pixel and local film-plane length; zero length is the full-image test layout.
+-    // z: the indirect clamp limit as f32 bits (0 = off); w: reserved.
++    // z: the indirect clamp limit as f32 bits (0 = off); w: Studio layer phase as f32 bits (0 = off).
+     page: vec4<u32>,
+
+ };
+@@ -59,6 +59,28 @@ struct EnvironmentData { header: vec4<u32>, texels: array<EnvironmentTexel> };
+ fn film_pixels()->u32 {return select(u.image.x*u.image.y,u.page.y,u.page.y!=0u);}
+ fn film_index(pixel:u32)->u32 {return pixel-u.page.x;}
+
++// A world-Z height gradient affects the shading interface, not triangle
++// positions, visibility, media membership or the ray's geometric offset.
++fn print_normal(n:vec3<f32>, geometric:vec3<f32>, v:vec3<f32>, position:vec3<f32>,
++                distance:f32, path_length:f32, bounce:u32, entering:bool, flags:f32)->vec3<f32> {
++    if u.page.w==0u || (u32(flags)&1u)!=0u || abs(dot(geometric,v))<1e-5 {return n;}
++    let pitch=0.32;
++    var dx=2.0*u.right.xyz/f32(u.image.x);
++    var dy=-2.0*u.up.xyz/f32(u.image.y);
++    if u.eye.w>0.5 {
++        let scale=select(path_length,distance,bounce==0u);
++        dx=texture_camera_direction_delta(-v,dx)*scale;
++        dy=texture_camera_direction_delta(-v,dy)*scale;
++    }
++    let footprint=(abs(texture_plane_differential(geometric,-v,dx).z)+abs(texture_plane_differential(geometric,-v,dy).z))/pitch;
++    let strength=0.17*(1.0-smoothstep(0.32,0.64,footprint));
++    let phase=fract(position.z/pitch+(bitcast<f32>(u.page.w)-1.0));
++    let z=vec3<f32>(0.0,0.0,1.0);
++    let slope=select(-strength,strength,entering)*sin(2.0*PI*phase);
++    let candidate=unit(n-slope*(z-n*n.z));
++    return select(n,candidate,dot(candidate,v)>0.0 && dot(candidate,geometric)>0.0);
++}
++
+ // Codes: 1 escaped inside a medium, 2 exit with no medium, 3 exit from another
+ // medium, 4 ambiguous origin/certificate, invalid entry or beyond16 nested media.
+ fn medium_failure(radiance: vec3<f32>, coverage: f32, pixel: u32, bounce: u32, code: u32) -> vec4<f32> {
+@@ -1561,6 +1583,9 @@ fn sample_path_lane(pixel: u32, lane: u32) -> vec4<f32> {
+                 nt = 1.0;
+                 if medium_count > 1u { nt = media[medium_count-2u].ior; }
+             }
++            if !glass_geometric_normals() {
++                n=print_normal(n,geometric,v,shading_position,hit.distance,texture_path_length,bounce,entering,t.interior.z);
++            }
+             let rough=glass_rough_active(t,ni,nt);
+             if rough {n=glass_macro_normal(d,n,geometric,ni,nt);}
+             if t.parameters.w>=0.0 && rough {
+@@ -1683,7 +1708,7 @@ fn sample_path_lane(pixel: u32, lane: u32) -> vec4<f32> {
+         let winding_normal=select(interpolated,-interpolated,dot(interpolated,geometric)<0.0);
+         let original_normal=select(geometric,winding_normal,dot(winding_normal,v)>0.0);
+         let mapped_normal=texture_normal(map_record,mapped_surface.normal,original_normal,geometric);
+-        let n=select(original_normal,mapped_normal,dot(mapped_normal,v)>0.0);
++        let n=print_normal(select(original_normal,mapped_normal,dot(mapped_normal,v)>0.0),geometric,v,shading_position,hit.distance,texture_path_length,bounce,entering,captured.interior.z);
+         // The flake is found last, from the final shading normal, as on the CPU.
+         let t=on_flake(aged,shading_position,n);
+         radiance = add_light(radiance,throughput,direct_light(t,shading_position,physical,o,n,geometric,v,u.sampling.y-bounce-1u,&rng),1.0,bounce);

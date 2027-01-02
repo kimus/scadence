@@ -11,6 +11,10 @@ mod preview;
 mod render;
 mod solid_mesh;
 mod solidcraft;
+#[cfg(feature = "solidcraft")]
+mod studio;
+#[cfg(feature = "solidcraft")]
+mod studio_backend;
 mod tabs;
 mod view_cube;
 mod welcome;
@@ -30,7 +34,15 @@ struct State {
     movie: Option<movie::Session>,
     movie_desktop: movie::Desktop,
     export_desktop: export::Desktop,
+    #[cfg(feature = "solidcraft")]
+    studio: Option<studio::Session>,
+    #[cfg(feature = "solidcraft")]
+    studio_resolution_select: rune_kit_core::SelectState,
+    #[cfg(feature = "solidcraft")]
+    studio_waker: Option<rune::Waker>,
     file_menu: files::MenuState,
+    items_closed: bool,
+    project_tab: bool,
     close_prompt: Option<tabs::TabId>,
     file_error: Option<String>,
     project: scadence_workspace::Project,
@@ -69,7 +81,15 @@ fn poll_render(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                     .sync(&tab.document.edit.text, tab.document.revision())
         }
     });
-    state.render.poll(&mut state.tabs, now, tx) || ui_changed || movie_changed || export_changed
+    #[cfg(feature = "solidcraft")]
+    let studio_changed = studio::poll(state, tx);
+    #[cfg(not(feature = "solidcraft"))]
+    let studio_changed = false;
+    state.render.poll(&mut state.tabs, now, tx)
+        || ui_changed
+        || movie_changed
+        || export_changed
+        || studio_changed
 }
 
 fn highlight(source: &str, comment_color: rune::Color) -> Vec<Highlight> {
@@ -90,31 +110,10 @@ fn highlight(source: &str, comment_color: rune::Color) -> Vec<Highlight> {
         .collect()
 }
 
-fn panel(title: impl Into<String>, body: El) -> El {
-    let theme = tok::theme(true);
-    col()
-        .h_full()
-        .min_w(0.0)
-        .gap(10.0)
-        .padding(12.0)
-        .fill(theme.bg)
-        .child(text(title.into()).font(type_::BODY).color(theme.text))
-        .child(body)
-}
-
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     let theme = tok::theme(true);
     let kit = Kit::neutral(true);
     let mut body = row().w_full().min_h(0.0).grow(1.0).gap(1.0);
-    if state.project.root().is_some()
-        || state.file_error.is_some()
-        || state
-            .tabs
-            .active()
-            .is_some_and(|tab| !tab.document.is_model())
-    {
-        body = body.child(panel("PROJECT", files::tree(state)).w(220.0));
-    }
     body = body.child(match state.tabs.active() {
         Some(tab) => editor_and_preview(state, tab, cx, &kit),
         None if state.project.root().is_some() => col()
@@ -129,6 +128,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             ),
         None => welcome::view(state, &kit),
     });
+    if state.tabs.active().is_none() && state.project.root().is_some() {
+        body = body.child(files::non_model_navigator(state, &kit));
+    }
 
     let body = col()
         .w_full()
@@ -153,7 +155,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         )
         .children(movie::status(state, &kit))
         .children(export::status(state, &kit))
+        .children(files::error_banner(state, &kit))
         .child(body);
+    #[cfg(feature = "solidcraft")]
+    let body = body.children(studio::layers(state, &kit));
+    #[cfg(feature = "solidcraft")]
+    if state.studio.is_some() {
+        return body;
+    }
     modeling::item_menu(state.tabs.active(), &kit, body)
 }
 
@@ -232,7 +241,16 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
     let theme = tok::theme(true);
     let model = tab.document.is_model();
     let scad = tab.document.is_scad();
-    let content = if model && !tab.show_model_code {
+    #[cfg(feature = "solidcraft")]
+    let studio = state
+        .studio
+        .as_ref()
+        .map(|_| studio::workspace(state, tab, kit));
+    #[cfg(not(feature = "solidcraft"))]
+    let studio: Option<El> = None;
+    let content = if let Some(studio) = studio {
+        studio
+    } else if model && !tab.show_model_code {
         preview_pane(state, tab, kit, cx)
     } else if scad || model {
         SplitPane::horizontal(
@@ -251,6 +269,10 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
     } else {
         source_editor(tab, cx, kit)
     };
+    let mut content = col().h(0.0).min_h(0.0).grow(1.0).child(content);
+    if !model {
+        content = content.child(files::non_model_navigator(state, kit));
+    }
     col()
         .h_full()
         .min_w(0.0)
@@ -259,7 +281,7 @@ fn editor_and_preview(state: &State, tab: &tabs::Tab, cx: &mut Cx<State>, kit: &
         .fill(theme.bg)
         .grow(1.0)
         .child(files::tab_strip(state, kit))
-        .child(col().h(0.0).min_h(0.0).grow(1.0).child(content))
+        .child(content)
 }
 
 fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width: f32) -> El {
@@ -323,7 +345,7 @@ fn preview_log_overlay(state: &State, tab: &tabs::Tab, kit: &Kit, viewport_width
                 ),
         );
     }
-    let left = if tab.document.is_model() && !tab.model_ui.items_closed {
+    let left = if tab.document.is_model() && !state.items_closed {
         modeling::items_width(viewport_width) + 14.0
     } else {
         8.0
@@ -496,7 +518,7 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
             .children(
                 tab.document
                     .is_model()
-                    .then(|| modeling::left_overlay(tab, kit, size[0])),
+                    .then(|| modeling::left_overlay(state, tab, kit, size[0], 8.0)),
             )
             .children(modeling::extrude::overlay(tab, kit, size))
             .children(modeling::edge_treatment::overlay(tab, kit, size))
@@ -518,6 +540,10 @@ fn preview_pane(state: &State, tab: &tabs::Tab, kit: &Kit, cx: &mut Cx<State>) -
 }
 
 fn tool_key(state: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(feature = "solidcraft")]
+    if state.studio.is_some() {
+        return event.edit_command() == Some('z') && studio::undo(state, event.mods.shift, tx);
+    }
     let Some(tab) = state.tabs.active_mut() else {
         return false;
     };
@@ -603,6 +629,10 @@ fn build_app() -> rune::App<State> {
     let mut spec = AppSpec::new("Scadence", (1280.0, 800.0), State::default, view);
     spec.poll = Some(poll_render);
     spec.on_key = Some(tool_key);
+    #[cfg(feature = "solidcraft")]
+    {
+        spec.setup = Some(|state, wake| state.studio_waker = Some(wake));
+    }
     rune::App::new(spec)
         .on_modifiers(|s: &mut State, mods, _| {
             if let Some(tab) = s.tabs.active_mut() {
